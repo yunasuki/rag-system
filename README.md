@@ -36,7 +36,12 @@ generating a response.
 │   └── local/
 │       └── compose.yaml     # PostgreSQL, Qdrant, RabbitMQ, and Docling
 ├── packages/
-│   └── go/                  # Small Go packages shared by the services
+│   └── go/
+│       ├── config/          # Shared configuration
+│       ├── queue/           # RabbitMQ queue setup
+│       ├── search/          # Ollama embeddings and Qdrant hybrid search
+│       └── storage/
+│           └── migrations/ # Versioned Goose SQL migrations
 ├── services/
 │   ├── api-gateway/         # Upload and document-status REST API module
 │   └── ingestion/           # Asynchronous ingestion worker module
@@ -50,8 +55,9 @@ generating a response.
 
 ### Start local dependencies
 
-Requires Docker with the Compose plugin. Copy `.env.example` to `.env` and set
-local-only PostgreSQL and RabbitMQ passwords before starting the stack.
+Requires Go 1.27 or newer, Docker with the Compose plugin, and Ollama. Copy
+`.env.example` to `.env` and set local-only PostgreSQL and RabbitMQ passwords
+before starting the stack.
 
 Start the services from the repository root:
 
@@ -96,6 +102,39 @@ local development only; do not reuse them in shared or production environments.
 
 ### Run the ingestion API and worker
 
+Database schema changes use Goose SQL migrations. Neither the API nor
+worker changes the schema at startup; both fail fast with a migration command
+if the database is behind. Run migrations once before starting application
+processes, and run them for every deployment before rolling out code that
+depends on the new schema:
+
+```sh
+set -a; . ./.env; set +a
+go run ./services/api-gateway/cmd/migrate
+```
+
+For local development only, roll back the latest migration with:
+
+```sh
+set -a; . ./.env; set +a
+go run ./services/api-gateway/cmd/migrate down
+```
+
+The current rollback drops the `documents` table and all its rows. Never run it
+against data you need to keep; use backups and a reviewed recovery plan for
+important databases.
+
+Add each schema change as a new sequentially numbered SQL file under
+`packages/go/storage/migrations/`, for example
+`0002_add_document_metadata.sql`. Define the forward change after
+`-- +goose Up` and a deliberate rollback after `-- +goose Down`. Applied
+migrations are immutable: correct a deployed schema with a new migration
+rather than editing an existing file. Goose records applied versions in
+`goose_db_version`; migrations run in transactions by default and the runner
+uses a PostgreSQL advisory lock to prevent concurrent migration runs. A Down
+migration may discard data, so review its effect and back up important data
+before rolling back.
+
 Install the selected local models if needed:
 
 ```sh
@@ -138,8 +177,18 @@ worker is containerized later, its service URLs must be changed to use
 `host.docker.internal` for native Ollama and Compose service names for
 containerized dependencies.
 
-This slice implements ingestion and status reporting only; question answering,
-retrieval endpoints, and the frontend are not yet implemented.
+The `POST /search` endpoint accepts a question and returns ranked chunks from
+Qdrant using dense embeddings and sparse BM25-style terms combined with
+reciprocal-rank fusion. For example:
+
+```sh
+curl -fsS http://localhost:8080/search \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"What are the local model choices?","limit":5}' | jq
+```
+
+The endpoint returns retrieved passages and source metadata, not generated
+answers. Grounded answer generation and the frontend are not yet implemented.
 
 Stop the services and preserve their data with:
 

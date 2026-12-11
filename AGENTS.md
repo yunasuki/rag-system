@@ -14,6 +14,21 @@ still to be implemented; do not claim those features exist.
   well-documented choices that fit the project's current stack.
 - Keep changes focused on the request. Do not introduce frameworks,
   dependencies, or infrastructure without a clear need.
+- For databases, programming-language runtimes, libraries, and development
+  tools, prefer the latest stable, security-supported release and apply
+  available security updates. Before selecting or upgrading versions, verify
+  official support status, security advisories, and compatibility across the
+  project's runtime, libraries, database, and deployment environment. Avoid
+  prereleases and end-of-life versions unless explicitly required. Pin versions
+  where the project expects reproducible builds, update manifests and lockfiles,
+  and run relevant compatibility, migration, and test checks. If a security-
+  supported latest release appears incompatible with a required library or
+  project component, verify and document the incompatibility with concrete
+  evidence (such as official compatibility requirements and reproducible build
+  or test results). Explain the security and compatibility trade-offs and ask
+  the user for approval before selecting an older version. Do not silently
+  choose or implement a legacy version as a workaround; if the user does not
+  approve, stop and present the available options.
 - Update `README.md` when project setup, structure, or user-facing behavior
   changes.
 - Do not invent commands or claim features are implemented unless the

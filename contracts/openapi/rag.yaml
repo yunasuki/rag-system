@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: RAG System API
   version: 0.1.0
-  description: Local proof-of-concept document ingestion API.
+  description: Local proof-of-concept document ingestion and retrieval API.
 servers:
   - url: http://localhost:8080
 paths:
@@ -84,6 +84,47 @@ paths:
           description: The document ID is invalid.
         "404":
           description: The document does not exist.
+  /search:
+    post:
+      operationId: searchDocuments
+      summary: Retrieve relevant document chunks for a question.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              additionalProperties: false
+              properties:
+                query:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+                  default: 5
+      responses:
+        "200":
+          description: Ranked chunks retrieved from Qdrant.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [query, results]
+                properties:
+                  query:
+                    type: string
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SearchResult"
+        "400":
+          description: The search request is invalid.
+        "502":
+          description: Embedding or retrieval service returned an error.
 components:
   schemas:
     Document:
@@ -111,3 +152,19 @@ components:
         updated_at:
           type: string
           format: date-time
+    SearchResult:
+      type: object
+      required: [document_id, filename, chunk_index, text, score]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+        chunk_index:
+          type: integer
+          minimum: 0
+        text:
+          type: string
+        score:
+          type: number

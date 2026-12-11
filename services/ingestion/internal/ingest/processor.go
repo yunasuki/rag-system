@@ -4,22 +4,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yunasuki/rag-system/packages/go/search"
 	"github.com/yunasuki/rag-system/packages/go/storage"
 )
 
@@ -30,7 +28,7 @@ const (
 )
 
 type Processor struct {
-	db               *pgxpool.Pool
+	db               *sql.DB
 	httpClient       *http.Client
 	doclingURL       string
 	ollamaURL        string
@@ -39,7 +37,7 @@ type Processor struct {
 	qdrantCollection string
 }
 
-func NewProcessor(db *pgxpool.Pool, doclingURL, ollamaURL, embeddingModel, qdrantURL, collection string) *Processor {
+func NewProcessor(db *sql.DB, doclingURL, ollamaURL, embeddingModel, qdrantURL, collection string) *Processor {
 	return &Processor{
 		db:               db,
 		httpClient:       &http.Client{Timeout: 10 * time.Minute},
@@ -95,7 +93,7 @@ func (p *Processor) Process(ctx context.Context, documentID string) (int, error)
 				ID: pointID(documentID, i),
 				Vector: map[string]any{
 					"dense": vectors[i],
-					"bm25":  sparseTerms(chunks[i]),
+					"bm25":  search.SparseTerms(chunks[i]),
 				},
 				Payload: map[string]any{
 					"document_id": documentID,
@@ -330,45 +328,6 @@ func chunkText(text string, size, overlap int) []string {
 		}
 	}
 	return chunks
-}
-
-type sparseVector struct {
-	Indices []uint32  `json:"indices"`
-	Values  []float32 `json:"values"`
-}
-
-func sparseTerms(text string) sparseVector {
-	counts := make(map[uint32]int)
-	var term strings.Builder
-	flush := func() {
-		if term.Len() == 0 {
-			return
-		}
-		token := strings.ToLower(term.String())
-		hash := sha256.Sum256([]byte(token))
-		index := binary.BigEndian.Uint32(hash[:4]) & 0x7fffffff
-		counts[index]++
-		term.Reset()
-	}
-	for _, r := range text {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			term.WriteRune(r)
-		} else {
-			flush()
-		}
-	}
-	flush()
-
-	indices := make([]uint32, 0, len(counts))
-	for index := range counts {
-		indices = append(indices, index)
-	}
-	sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
-	values := make([]float32, len(indices))
-	for i, index := range indices {
-		values[i] = float32(1 + math.Log(float64(counts[index])))
-	}
-	return sparseVector{Indices: indices, Values: values}
 }
 
 func pointID(documentID string, chunkIndex int) string {

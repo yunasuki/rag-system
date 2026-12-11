@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,17 +18,17 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yunasuki/rag-system/packages/go/config"
 	"github.com/yunasuki/rag-system/packages/go/queue"
+	"github.com/yunasuki/rag-system/packages/go/search"
 	"github.com/yunasuki/rag-system/packages/go/storage"
 )
 
 type server struct {
-	cfg   config.Config
-	db    *pgxpool.Pool
-	queue *queue.Client
+	cfg          config.Config
+	db           *sql.DB
+	queue        *queue.Client
+	searchClient *search.Client
 }
 
 func validUUID(value string) bool {
@@ -58,6 +59,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+	if err := storage.CheckSchema(ctx, db); err != nil {
+		log.Fatal(err)
+	}
 	q, err := queue.Open(cfg.RabbitMQURL, time.Duration(cfg.RetryDelayMillis)*time.Millisecond)
 	if err != nil {
 		log.Fatal(err)
@@ -67,11 +71,17 @@ func main() {
 	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
 		log.Fatalf("create upload directory: %v", err)
 	}
-	s := &server{cfg: cfg, db: db, queue: q}
+	s := &server{
+		cfg:          cfg,
+		db:           db,
+		queue:        q,
+		searchClient: search.NewClient(cfg.OllamaURL, cfg.EmbeddingModel, cfg.QdrantURL, cfg.QdrantCollection),
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("POST /documents", s.uploadDocument)
 	mux.HandleFunc("GET /documents/{id}", s.getDocument)
+	mux.HandleFunc("POST /search", s.searchDocuments)
 
 	httpServer := &http.Server{
 		Addr:              cfg.APIAddr,
@@ -94,7 +104,7 @@ func main() {
 }
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
-	if err := s.db.Ping(r.Context()); err != nil {
+	if err := s.db.PingContext(r.Context()); err != nil {
 		http.Error(w, "PostgreSQL unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -211,7 +221,7 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	doc, _, err := storage.GetDocument(r.Context(), s.db, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "document not found", http.StatusNotFound)
 		return
 	}
@@ -221,6 +231,49 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, doc)
+}
+
+func (s *server) searchDocuments(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid search request", http.StatusBadRequest)
+		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		http.Error(w, "search request must contain a single JSON object", http.StatusBadRequest)
+		return
+	}
+
+	request.Query = strings.TrimSpace(request.Query)
+	if request.Query == "" || len([]rune(request.Query)) > 2000 {
+		http.Error(w, "query must contain between 1 and 2000 characters", http.StatusBadRequest)
+		return
+	}
+	if request.Limit == 0 {
+		request.Limit = 5
+	}
+	if request.Limit < 1 || request.Limit > 20 {
+		http.Error(w, "limit must be between 1 and 20", http.StatusBadRequest)
+		return
+	}
+
+	results, err := s.searchClient.Search(r.Context(), request.Query, request.Limit)
+	if err != nil {
+		log.Printf("search request failed: %v", err)
+		http.Error(w, "search service unavailable", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"query":   request.Query,
+		"results": results,
+	})
 }
 
 func safeFilename(filename string) string {

@@ -3,6 +3,8 @@ package ingest
 import (
 	"strings"
 	"testing"
+
+	"github.com/yunasuki/rag-system/packages/go/search"
 )
 
 func TestChunkTextBoundsAndOverlap(t *testing.T) {
@@ -38,8 +40,8 @@ func TestChunkTextPreservesUnicode(t *testing.T) {
 }
 
 func TestSparseTermsAreSortedAndCountRepeatedWords(t *testing.T) {
-	first := sparseTerms("RAG rag retrieval")
-	second := sparseTerms("RAG rag retrieval")
+	first := search.SparseTerms("RAG rag retrieval")
+	second := search.SparseTerms("RAG rag retrieval")
 	if len(first.Indices) != 2 || len(first.Values) != 2 {
 		t.Fatalf("expected 2 unique terms, got indices=%v values=%v", first.Indices, first.Values)
 	}

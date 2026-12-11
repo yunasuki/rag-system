@@ -18,6 +18,10 @@ generation before committing to a full microservices deployment.
   ingestion workflow uses RabbitMQ for asynchronous work.
 - **Database:** PostgreSQL is the source of truth for users, tenants, document
   metadata, permissions, and ingestion state.
+- **Database schema changes:** Use Goose with numbered SQL migrations in the
+  shared storage package. Run migrations explicitly before launching services;
+  API and worker startup validate the schema and fail fast rather than applying
+  DDL.
 - **Vector/search retrieval:** Qdrant for vector retrieval and initial hybrid
   (dense + BM25) search.
 - **Ingestion jobs:** RabbitMQ for durable asynchronous document-ingestion
@@ -138,12 +142,11 @@ approved.
 ## Implementation sequence
 
 1. **Complete:** Select local Ollama models and initial RabbitMQ retry defaults.
-2. **In progress:** Implement the Go upload API and worker, local persistence,
-   Docling conversion, Ollama embeddings, and Qdrant indexing. The first
-   ingestion path is available; retrieval, answer generation, and the React UI
-   remain to be implemented.
-3. Implement the end-to-end retrieval and cited-answer workflow and a basic
-   TypeScript UI.
+2. **Complete:** Implement the Go upload API and worker, explicit Goose schema
+   migrations, Docling conversion, Ollama embeddings, and Qdrant indexing.
+3. **In progress:** Add hybrid retrieval and evaluate it with representative
+   documents and queries, then implement grounded answer generation with
+   citations and a basic TypeScript UI.
 4. Evaluate retrieval quality and operational behavior with representative
    documents and queries.
 5. Review whether additional service boundaries or Elasticsearch are

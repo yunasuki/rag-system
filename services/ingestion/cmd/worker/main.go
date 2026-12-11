@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"log"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/yunasuki/rag-system/packages/go/config"
 	"github.com/yunasuki/rag-system/packages/go/queue"
@@ -30,6 +30,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+	if err := storage.CheckSchema(ctx, db); err != nil {
+		log.Fatal(err)
+	}
 	q, err := queue.Open(cfg.RabbitMQURL, time.Duration(cfg.RetryDelayMillis)*time.Millisecond)
 	if err != nil {
 		log.Fatal(err)
@@ -57,7 +60,7 @@ func main() {
 	}
 }
 
-func handle(parent context.Context, processor *ingest.Processor, db *pgxpool.Pool, q *queue.Client, delivery amqp.Delivery, maxRetries int) {
+func handle(parent context.Context, processor *ingest.Processor, db *sql.DB, q *queue.Client, delivery amqp.Delivery, maxRetries int) {
 	var job queue.Job
 	if err := json.Unmarshal(delivery.Body, &job); err != nil || job.DocumentID == "" {
 		log.Printf("reject malformed ingestion job (message %s)", delivery.MessageId)
