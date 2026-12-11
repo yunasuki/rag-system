@@ -11,23 +11,36 @@ generation before committing to a full microservices deployment.
 - **Repository:** Monorepo.
 - **Backend:** Go.
 - **Frontend:** TypeScript with React and Vite.
+- **Frontend package manager:** pnpm.
+- **Frontend-facing API:** REST over HTTP/JSON, described with OpenAPI.
+- **Internal service calls:** Defer gRPC until backend components become
+  independently deployed services and need synchronous RPC. The POC's
+  ingestion workflow uses RabbitMQ for asynchronous work.
 - **Database:** PostgreSQL is the source of truth for users, tenants, document
   metadata, permissions, and ingestion state.
 - **Vector/search retrieval:** Qdrant for vector retrieval and initial hybrid
   (dense + BM25) search.
 - **Ingestion jobs:** RabbitMQ for durable asynchronous document-ingestion
   jobs. Keep the queue workflow focused on ingestion rather than introducing a
-  general-purpose event platform.
-- **Model integration:** Provider-neutral interfaces for LLM and embedding
-  providers. Select concrete providers/models after defining deployment,
-  quality, and cost requirements.
+  general-purpose event platform. Use bounded retries and a dead-letter queue
+  for jobs that continue to fail.
+- **Document parsing:** Docling, run as a separate local HTTP parsing service
+  called by the Go ingestion worker. Enable OCR for scanned/image-only PDFs.
+  The initial Docker Desktop setup uses CPU inference; native Apple Silicon
+  acceleration can be evaluated separately if parsing performance requires it.
+- **Model integration:** Self-hosted LLM and embedding models served locally
+  through Ollama for the POC. Keep model access behind provider-neutral
+  interfaces so other customer-selected providers can be added later. The
+  selected local models are `qwen3.5:4b` for generation and
+  `qwen3-embedding:0.6b` for embeddings.
 - **Initial document formats:** PDF and plain text/Markdown.
 - **Extended document search:** Elasticsearch is a planned optional extension,
   not a POC dependency. Add it only if document-search requirements or
   evaluation results justify the operational and synchronization cost.
-- **Service modules:** If/when backend services are split into independently
-  deployable Go services, each will own a `go.mod`; a root `go.work` may support
-  local multi-module development.
+- **Go modules:** The API and ingestion worker are independent Go modules from
+  the start, located under `services/api-gateway` and `services/ingestion`.
+  Genuinely shared Go packages live under `packages/go`; the root `go.work`
+  coordinates local multi-module development.
 - **Deployment target:** Keep customer-managed/on-premises or private-cloud
   deployment in mind, but do not build production infrastructure before the
   POC validates the core workflow.
@@ -38,63 +51,59 @@ Implement one end-to-end vertical slice:
 
 1. Upload a document and store its canonical metadata in PostgreSQL.
 2. Publish an ingestion job to RabbitMQ; a Go worker parses and chunks the
-   document, generates embeddings through the provider interface, and indexes
-   the chunks in Qdrant.
+   document through the Docling parsing service (including OCR for scanned
+   PDFs), generates embeddings through Ollama, and indexes the chunks in
+   Qdrant.
 3. Accept a question, retrieve relevant chunks, and generate a grounded answer
    with citations.
 4. Include a basic TypeScript UI to exercise the workflow.
 5. Evaluate retrieval with representative queries and a small judgment set.
 
 Use a Go API application and a Go ingestion worker in the same repository; they
-can share a Go module for the POC and run as separate processes because the
-ingestion workflow already needs a durable queue. This does not require
-splitting the codebase into independently deployed microservice modules yet.
-Keep persistence, vector search, and model integrations behind focused
-interfaces to make later replacement practical, without creating speculative
-abstraction layers.
+are separate Go modules and run as separate processes because the
+ingestion workflow already needs a durable queue. The API and worker live
+under `services/api-gateway` and `services/ingestion`; genuinely shared
+packages live in `packages/go`, coordinated by the root `go.work`. The React
+frontend calls the API using REST/OpenAPI. Defer gRPC until a real synchronous
+service-to-service boundary exists. Keep persistence, vector search, document
+parsing, and model integrations behind focused interfaces to make later
+replacement practical, without creating speculative abstraction layers.
 
 Treat Qdrant as a derived, rebuildable index; PostgreSQL remains authoritative.
 Design indexing so failed updates can be retried and deleted documents can be
 removed from the index. Enforce tenant and document permissions in retrieval,
 not only in the UI.
 
-## Suggested eventual repository structure
+## POC repository structure
 
 ```text
 rag-system/
 ├── AGENTS.md
 ├── README.md
 ├── apps/
-│   └── web/                   # React + Vite TypeScript frontend
-│       ├── src/
-│       ├── public/
-│       ├── tests/
-│       └── package.json
-├── services/
-│   ├── api-gateway/           # Optional future service boundary
-│   │   ├── cmd/server/
-│   │   ├── internal/
-│   │   ├── go.mod
-│   │   └── Dockerfile
-│   ├── auth/                  # Future identity/authorization service
-│   ├── documents/             # Future document lifecycle service
-│   ├── ingestion/             # Future ingestion workers/service
-│   ├── retrieval/             # Future retrieval service
-│   └── generation/            # Future model orchestration service
+│   └── web/                  # Add when the frontend slice is implemented
 ├── packages/
-│   ├── go/                    # Small, stable Go libraries shared by services
-│   └── typescript/            # Frontend shared UI/types, if needed
+│   └── go/                   # Small Go packages shared by the API and worker
+│       ├── config/
+│       ├── queue/
+│       ├── storage/
+│       └── go.mod
+├── services/
+│   ├── api-gateway/
+│   │   ├── cmd/server/
+│   │   └── go.mod
+│   └── ingestion/
+│       ├── cmd/worker/
+│       ├── internal/ingest/
+│       └── go.mod
 ├── contracts/
 │   ├── openapi/               # Public and internal HTTP API specifications
 │   └── events/                # Async event schemas and compatibility rules
 ├── infra/
-│   ├── local/                 # Local PostgreSQL, Qdrant, and RabbitMQ setup
+│   ├── local/                 # Local PostgreSQL, Qdrant, RabbitMQ, Docling
 │   ├── docker/                # Container build assets, as needed
 │   ├── kubernetes/            # Add when there is a deployment target
 │   └── terraform/             # Add when cloud infrastructure is selected
-├── observability/
-│   ├── dashboards/
-│   └── alerts/
 ├── tests/
 │   ├── e2e/
 │   └── testdata/
@@ -102,35 +111,39 @@ rag-system/
 │   ├── architecture/
 │   ├── decisions/
 │   └── runbooks/
+├── go.work
 └── scripts/
 ```
 
-This is a destination, not a request to create all directories now. Start with
-only the directories needed for the POC; introduce service folders as actual
-deployment boundaries emerge. Elasticsearch-related infrastructure and
-indexing code should remain absent until that extension is approved.
+This is the active POC structure, not a request to create all future
+directories. Each independently run Go service owns its module; `packages/go`
+contains only code currently shared by both. Add frontend, test, and deployment
+directories as their implementation begins. Elasticsearch-related
+infrastructure and indexing code should remain absent until that extension is
+approved.
 
 ## Still open
 
-- Frontend package manager.
-- Concrete LLM and embedding providers/models, including customer-managed
-  model needs and whether they can share a provider.
-- PDF parsing library and handling of scanned/image-only PDFs.
-- Maximum document sizes, OCR, and connector scope.
-- API contract and transport.
-- RabbitMQ topology and job retry/dead-letter policy.
+- Model performance and resource requirements on the target hardware.
+- Maximum document sizes and connector scope.
+- RabbitMQ dead-letter reprocessing policy.
+- Ollama runs natively and Docling runs in Docker for local development. The
+  initial Go worker runs on the host and uses localhost service URLs; a future
+  containerized worker will use `host.docker.internal` for Ollama and Compose
+  service names for container dependencies.
 - Elasticsearch vendor/version, analyzers, and deployment model if/when
   requirements justify adding it.
 - Production deployment, backup/restore, monitoring, and upgrade strategy.
 
 ## Implementation sequence
 
-1. Select package management, API transport/contract, and concrete model
-   provider(s); decide PDF parsing and ingestion retry behavior.
-2. Create the minimal Go API and worker, React/Vite frontend, and local
-   PostgreSQL + Qdrant + RabbitMQ development environment.
-3. Implement the end-to-end upload, asynchronous ingestion, retrieval, and
-   cited-answer workflow.
+1. **Complete:** Select local Ollama models and initial RabbitMQ retry defaults.
+2. **In progress:** Implement the Go upload API and worker, local persistence,
+   Docling conversion, Ollama embeddings, and Qdrant indexing. The first
+   ingestion path is available; retrieval, answer generation, and the React UI
+   remain to be implemented.
+3. Implement the end-to-end retrieval and cited-answer workflow and a basic
+   TypeScript UI.
 4. Evaluate retrieval quality and operational behavior with representative
    documents and queries.
 5. Review whether additional service boundaries or Elasticsearch are

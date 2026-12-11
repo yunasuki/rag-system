@@ -1,0 +1,113 @@
+openapi: 3.1.0
+info:
+  title: RAG System API
+  version: 0.1.0
+  description: Local proof-of-concept document ingestion API.
+servers:
+  - url: http://localhost:8080
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      responses:
+        "200":
+          description: API and PostgreSQL are available.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+        "503":
+          description: PostgreSQL is unavailable.
+  /documents:
+    post:
+      operationId: uploadDocument
+      summary: Upload a document for asynchronous ingestion.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PDF, TXT, or Markdown file, up to 25 MiB by default.
+      responses:
+        "202":
+          description: The document was stored and queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [document_id, status]
+                properties:
+                  document_id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    const: queued
+        "400":
+          description: The multipart request is invalid or the file is empty.
+        "413":
+          description: The upload exceeds the configured size limit.
+        "415":
+          description: The file type is not supported.
+        "503":
+          description: The document could not be queued.
+  /documents/{id}:
+    get:
+      operationId: getDocument
+      summary: Get the status and metadata of an uploaded document.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Document metadata and ingestion status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "400":
+          description: The document ID is invalid.
+        "404":
+          description: The document does not exist.
+components:
+  schemas:
+    Document:
+      type: object
+      required: [id, filename, media_type, status, chunk_count, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+        media_type:
+          type: string
+        status:
+          type: string
+          enum: [queued, processing, indexed, failed]
+        error:
+          type: string
+        chunk_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
