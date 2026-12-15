@@ -95,17 +95,20 @@ rag-system/
 ├── services/
 │   ├── api-gateway/
 │   │   ├── cmd/server/
+│   │   ├── cmd/migrate/
+│   │   ├── Dockerfile          # API and one-shot migration image
 │   │   └── go.mod
 │   └── ingestion/
 │       ├── cmd/worker/
 │       ├── internal/ingest/
+│       ├── Dockerfile
 │       └── go.mod
+├── .dockerignore
 ├── contracts/
 │   ├── openapi/               # Public and internal HTTP API specifications
 │   └── events/                # Async event schemas and compatibility rules
 ├── infra/
-│   ├── local/                 # Local PostgreSQL, Qdrant, RabbitMQ, Docling
-│   ├── docker/                # Container build assets, as needed
+│   ├── local/                 # Shared dev dependencies and optional app Compose overlay
 │   ├── kubernetes/            # Add when there is a deployment target
 │   └── terraform/             # Add when cloud infrastructure is selected
 ├── tests/
@@ -121,20 +124,26 @@ rag-system/
 
 This is the active POC structure, not a request to create all future
 directories. Each independently run Go service owns its module; `packages/go`
-contains only code currently shared by both. Add frontend, test, and deployment
-directories as their implementation begins. Elasticsearch-related
-infrastructure and indexing code should remain absent until that extension is
-approved.
+contains only code currently shared by both. The API and worker each have a
+container image because they are independently run processes; shared packages
+are compiled into those images, not deployed as containers. Service Dockerfiles
+live beside their service code. Shared local dependencies are orchestrated
+together under `infra/local`; app containers are in a separate optional Compose
+overlay. Storage integration tests use a separate logical database on the
+local PostgreSQL instance so they do not share schema or data with development.
+Add frontend, test, and deployment directories as their implementation begins.
+Elasticsearch-related infrastructure and indexing code should remain absent
+until that extension is approved.
 
 ## Still open
 
 - Model performance and resource requirements on the target hardware.
 - Maximum document sizes and connector scope.
 - RabbitMQ dead-letter reprocessing policy.
-- Ollama runs natively and Docling runs in Docker for local development. The
-  initial Go worker runs on the host and uses localhost service URLs; a future
-  containerized worker will use `host.docker.internal` for Ollama and Compose
-  service names for container dependencies.
+- Ollama runs natively for local development; Docling and other infrastructure
+  run in Docker. The API and worker can run on the host for fast iteration or
+  as Compose app-overlay containers. In the overlay they use Compose service
+  names for dependencies and `host.docker.internal` for native Ollama.
 - Elasticsearch vendor/version, analyzers, and deployment model if/when
   requirements justify adding it.
 - Production deployment, backup/restore, monitoring, and upgrade strategy.

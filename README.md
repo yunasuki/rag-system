@@ -34,17 +34,19 @@ generating a response.
 │       └── poc-plan.md
 ├── infra/
 │   └── local/
-│       └── compose.yaml     # PostgreSQL, Qdrant, RabbitMQ, and Docling
+│       ├── compose.yaml      # Shared local infrastructure
+│       └── compose.apps.yaml # Optional API and worker containers
 ├── packages/
 │   └── go/
 │       ├── config/          # Shared configuration
 │       ├── queue/           # RabbitMQ queue setup
 │       ├── search/          # Ollama embeddings and Qdrant hybrid search
 │       └── storage/
-│           └── migrations/ # Versioned Goose SQL migrations
+│           ├── migrations/ # Versioned Goose SQL migrations
+│           └── *_test.go
 ├── services/
-│   ├── api-gateway/         # Upload and document-status REST API module
-│   └── ingestion/           # Asynchronous ingestion worker module
+│   ├── api-gateway/         # REST API and migrations; includes its Dockerfile
+│   └── ingestion/           # Asynchronous worker; includes its Dockerfile
 ├── go.work                  # Local workspace for the Go modules
 ├── .env.example             # Local configuration template
 ├── LICENSE
@@ -70,6 +72,57 @@ To start only the document parser when the database stack is already running:
 ```sh
 docker compose --env-file .env -f infra/local/compose.yaml up -d docling
 ```
+
+The default Compose stack contains shared infrastructure only. To run the API
+and worker as containers instead of native Go processes, add the app Compose
+file. First run the migration container, then start the app services:
+
+```sh
+docker compose --env-file .env -f infra/local/compose.yaml -f infra/local/compose.apps.yaml run --rm migrate
+docker compose --env-file .env -f infra/local/compose.yaml -f infra/local/compose.apps.yaml up -d api worker
+```
+
+The API and worker share a Docker volume for uploaded files. The containerized
+services use Compose DNS for PostgreSQL, RabbitMQ, Docling, and Qdrant, and
+connect to native Ollama at `host.docker.internal:11434`; Compose overrides
+`OLLAMA_URL` for the container network. If Ollama is hosted elsewhere, change
+the app overlay's `OLLAMA_URL` value. Keep using the host-run option below if
+you want Go's fast edit/rebuild loop; its uploads stay under `./data/uploads`.
+
+`API_ADDR` is the address the Go API listens on; `API_HOST_PORT` is the
+localhost port published by Docker for the containerized API. They are separate
+because the container listens on port `8080`, while the host-side port can be
+changed independently.
+
+### Run storage integration tests
+
+Storage unit tests run without PostgreSQL. The PostgreSQL integration test
+applies the real migrations and exercises document insert, read, and update
+against a separate `rag_storage_test` database on the local PostgreSQL server.
+This keeps test data and schema changes isolated from the development database
+without running a second PostgreSQL container.
+
+Start the local dependencies, then create the test database once:
+
+```sh
+docker compose --env-file .env -f infra/local/compose.yaml up -d --wait postgres
+docker compose --env-file .env -f infra/local/compose.yaml exec postgres \
+  sh -c 'createdb -U "$POSTGRES_USER" rag_storage_test'
+```
+
+Run the integration test from the shared Go module, using your local PostgreSQL
+credentials in the connection URL, using the configured PostgreSQL port
+(URL-encode reserved characters in the password):
+
+```sh
+cd packages/go
+TEST_DATABASE_URL='postgres://rag:<url-encoded-password>@localhost:<port>/rag_storage_test?sslmode=disable' go test ./storage
+cd ../..
+```
+
+The test database lives on the same persistent PostgreSQL volume as the
+development database. Remove only the test database when desired with
+`docker compose --env-file .env -f infra/local/compose.yaml exec postgres sh -c 'dropdb -U "$POSTGRES_USER" rag_storage_test'`.
 
 Check service status:
 
@@ -142,9 +195,9 @@ ollama pull qwen3.5:4b
 ollama pull qwen3-embedding:0.6b
 ```
 
-In two repository-root terminals, load local settings and start the API and
-worker. Run both from the repository root so the default relative upload
-directory is shared:
+For native development, in two repository-root terminals load local settings
+and start the API and worker. Run both from the repository root so the default
+relative upload directory is shared:
 
 ```sh
 set -a; . ./.env; set +a
@@ -171,11 +224,9 @@ jobs that continue to fail are retained in RabbitMQ's
 `./data/uploads` so it can be reprocessed. API routes are documented in
 [`contracts/openapi/rag.yaml`](contracts/openapi/rag.yaml).
 
-The worker runs on the host in this setup, so its default localhost URLs reach
-the native Ollama service and the localhost-published Docker services. If the
-worker is containerized later, its service URLs must be changed to use
-`host.docker.internal` for native Ollama and Compose service names for
-containerized dependencies.
+In this host-run setup, localhost URLs reach native Ollama and the
+localhost-published Docker services. In the optional app-container setup, the
+Compose overlay uses service DNS names and `host.docker.internal` for Ollama.
 
 The `POST /search` endpoint accepts a question and returns ranked chunks from
 Qdrant using dense embeddings and sparse BM25-style terms combined with
@@ -190,15 +241,20 @@ curl -fsS http://localhost:8080/search \
 The endpoint returns retrieved passages and source metadata, not generated
 answers. Grounded answer generation and the frontend are not yet implemented.
 
-Stop the services and preserve their data with:
+Stop the infrastructure and app containers and preserve their data with:
 
 ```sh
-docker compose --env-file .env -f infra/local/compose.yaml down
+docker compose --env-file .env -f infra/local/compose.yaml -f infra/local/compose.apps.yaml down
 ```
 
-To also delete the local database, vector, and broker data volumes, use
-`docker compose --env-file .env -f infra/local/compose.yaml down -v`. This
-permanently removes the data stored in those local volumes.
+To also delete the local database, vector, broker, and containerized uploads
+volumes, use:
+
+```sh
+docker compose --env-file .env -f infra/local/compose.yaml -f infra/local/compose.apps.yaml down -v
+```
+
+This permanently removes the data stored in those local volumes.
 
 ## License
 
