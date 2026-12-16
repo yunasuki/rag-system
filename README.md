@@ -47,6 +47,8 @@ generating a response.
 ├── services/
 │   ├── api-gateway/         # REST API and migrations; includes its Dockerfile
 │   └── ingestion/           # Asynchronous worker; includes its Dockerfile
+├── tests/
+│   └── retrieval/           # Small retrieval evaluation dataset and fixtures
 ├── go.work                  # Local workspace for the Go modules
 ├── .env.example             # Local configuration template
 ├── LICENSE
@@ -238,8 +240,48 @@ curl -fsS http://localhost:8080/search \
   -d '{"query":"What are the local model choices?","limit":5}' | jq
 ```
 
-The endpoint returns retrieved passages and source metadata, not generated
-answers. Grounded answer generation and the frontend are not yet implemented.
+The `POST /answer` endpoint retrieves passages, asks the configured Ollama chat
+model to answer using only that context, and returns citations referencing
+document IDs, filenames, and chunk indexes. If retrieval returns no passages,
+the API responds that it could not find enough information. For example:
+
+```sh
+curl -fsS http://localhost:8080/answer \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"風險加權數額於2025年12月31日及2026年3月31日分別是多少？","limit":5}' | jq
+```
+
+The chat model is selected by `OLLAMA_CHAT_MODEL` (default
+`qwen3.5:4b`). The answer endpoint returns model-generated text with citations;
+verify answers against the cited passages, especially for tables and financial
+figures. The basic frontend is not yet implemented.
+
+### Evaluate retrieval
+
+The retrieval evaluation dataset under `tests/retrieval/` contains four small
+Markdown fixtures and eight question-to-document judgments. The evaluator
+reports macro-averaged MRR@K and Recall@K using the filenames returned by
+`/search`; it measures document-level relevance, not exact chunk relevance.
+Upload the fixture documents once and wait for them to reach `indexed` with:
+
+```sh
+go run ./services/api-gateway/cmd/retrieval-eval -upload
+```
+
+The `-upload` flag uploads every fixture and waits for indexing before
+evaluation. Do not use it again against the same Qdrant collection without
+first cleaning that collection, because uploads create new document records.
+After the fixtures are indexed, rerun evaluation without `-upload`:
+
+```sh
+go run ./services/api-gateway/cmd/retrieval-eval
+```
+
+Use `-k 10` to evaluate a different cutoff, `-api-url` to target another API
+address, or `-dataset` to provide another JSON judgment set. A representative
+baseline must be collected against a running API, worker, and populated Qdrant
+collection; the command does not assign a quality threshold or fail merely
+because a score is low.
 
 Stop the infrastructure and app containers and preserve their data with:
 

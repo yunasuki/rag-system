@@ -1,0 +1,54 @@
+{
+  "documents": [
+    {
+      "filename": "local-models.md",
+      "path": "documents/local-models.md"
+    },
+    {
+      "filename": "ingestion-workflow.md",
+      "path": "documents/ingestion-workflow.md"
+    },
+    {
+      "filename": "retrieval-architecture.md",
+      "path": "documents/retrieval-architecture.md"
+    },
+    {
+      "filename": "local-operations.md",
+      "path": "documents/local-operations.md"
+    }
+  ],
+  "questions": [
+    {
+      "query": "Which local models are selected for answer generation and embeddings?",
+      "relevant_documents": ["local-models.md"]
+    },
+    {
+      "query": "How does an uploaded document get converted and indexed?",
+      "relevant_documents": ["ingestion-workflow.md"]
+    },
+    {
+      "query": "Which search methods are combined, and how are their rankings fused?",
+      "relevant_documents": ["retrieval-architecture.md"]
+    },
+    {
+      "query": "What is the maximum upload size and how are failed ingestion jobs handled?",
+      "relevant_documents": ["local-operations.md"]
+    },
+    {
+      "query": "Which system owns canonical document metadata and which stores searchable vectors?",
+      "relevant_documents": ["retrieval-architecture.md"]
+    },
+    {
+      "query": "Does the current search endpoint generate answers or return retrieved passages?",
+      "relevant_documents": ["retrieval-architecture.md"]
+    },
+    {
+      "query": "Where are uploaded files stored when running the API on the host?",
+      "relevant_documents": ["local-operations.md"]
+    },
+    {
+      "query": "How many retries are allowed before ingestion work is sent to the dead-letter queue?",
+      "relevant_documents": ["local-operations.md"]
+    }
+  ]
+}

@@ -19,16 +19,26 @@ import (
 	"unicode"
 
 	"github.com/yunasuki/rag-system/packages/go/config"
+	"github.com/yunasuki/rag-system/packages/go/generation"
 	"github.com/yunasuki/rag-system/packages/go/queue"
 	"github.com/yunasuki/rag-system/packages/go/search"
 	"github.com/yunasuki/rag-system/packages/go/storage"
 )
 
+type searcher interface {
+	Search(context.Context, string, int) ([]search.Result, error)
+}
+
+type answerer interface {
+	Answer(context.Context, string, []search.Result) (generation.Response, error)
+}
+
 type server struct {
 	cfg          config.Config
 	db           *sql.DB
 	queue        *queue.Client
-	searchClient *search.Client
+	searchClient searcher
+	answerClient answerer
 }
 
 func validUUID(value string) bool {
@@ -76,12 +86,14 @@ func main() {
 		db:           db,
 		queue:        q,
 		searchClient: search.NewClient(cfg.OllamaURL, cfg.EmbeddingModel, cfg.QdrantURL, cfg.QdrantCollection),
+		answerClient: generation.NewClient(cfg.OllamaURL, cfg.ChatModel),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("POST /documents", s.uploadDocument)
 	mux.HandleFunc("GET /documents/{id}", s.getDocument)
 	mux.HandleFunc("POST /search", s.searchDocuments)
+	mux.HandleFunc("POST /answer", s.answerQuestion)
 
 	httpServer := &http.Server{
 		Addr:              cfg.APIAddr,
@@ -234,36 +246,10 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) searchDocuments(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	var request struct {
-		Query string `json:"query"`
-		Limit int    `json:"limit"`
-	}
-	if err := decoder.Decode(&request); err != nil {
-		http.Error(w, "invalid search request", http.StatusBadRequest)
+	request, ok := decodeQueryRequest(w, r, "search")
+	if !ok {
 		return
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		http.Error(w, "search request must contain a single JSON object", http.StatusBadRequest)
-		return
-	}
-
-	request.Query = strings.TrimSpace(request.Query)
-	if request.Query == "" || len([]rune(request.Query)) > 2000 {
-		http.Error(w, "query must contain between 1 and 2000 characters", http.StatusBadRequest)
-		return
-	}
-	if request.Limit == 0 {
-		request.Limit = 5
-	}
-	if request.Limit < 1 || request.Limit > 20 {
-		http.Error(w, "limit must be between 1 and 20", http.StatusBadRequest)
-		return
-	}
-
 	results, err := s.searchClient.Search(r.Context(), request.Query, request.Limit)
 	if err != nil {
 		log.Printf("search request failed: %v", err)
@@ -274,6 +260,65 @@ func (s *server) searchDocuments(w http.ResponseWriter, r *http.Request) {
 		"query":   request.Query,
 		"results": results,
 	})
+}
+
+func (s *server) answerQuestion(w http.ResponseWriter, r *http.Request) {
+	request, ok := decodeQueryRequest(w, r, "answer")
+	if !ok {
+		return
+	}
+	passages, err := s.searchClient.Search(r.Context(), request.Query, request.Limit)
+	if err != nil {
+		log.Printf("answer retrieval failed: %v", err)
+		http.Error(w, "search service unavailable", http.StatusBadGateway)
+		return
+	}
+	response, err := s.answerClient.Answer(r.Context(), request.Query, passages)
+	if err != nil {
+		log.Printf("answer generation failed: %v", err)
+		http.Error(w, "answer generation unavailable", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"query":     request.Query,
+		"answer":    response.Answer,
+		"citations": response.Citations,
+	})
+}
+
+type queryRequest struct {
+	Query string `json:"query"`
+	Limit int    `json:"limit"`
+}
+
+func decodeQueryRequest(w http.ResponseWriter, r *http.Request, kind string) (queryRequest, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request queryRequest
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid "+kind+" request", http.StatusBadRequest)
+		return queryRequest{}, false
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		http.Error(w, kind+" request must contain a single JSON object", http.StatusBadRequest)
+		return queryRequest{}, false
+	}
+
+	request.Query = strings.TrimSpace(request.Query)
+	if request.Query == "" || len([]rune(request.Query)) > 2000 {
+		http.Error(w, "query must contain between 1 and 2000 characters", http.StatusBadRequest)
+		return queryRequest{}, false
+	}
+	if request.Limit == 0 {
+		request.Limit = 5
+	}
+	if request.Limit < 1 || request.Limit > 20 {
+		http.Error(w, "limit must be between 1 and 20", http.StatusBadRequest)
+		return queryRequest{}, false
+	}
+	return request, true
 }
 
 func safeFilename(filename string) string {

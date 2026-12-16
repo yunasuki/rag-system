@@ -125,6 +125,49 @@ paths:
           description: The search request is invalid.
         "502":
           description: Embedding or retrieval service returned an error.
+  /answer:
+    post:
+      operationId: answerQuestion
+      summary: Answer a question using retrieved passages with source citations.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              additionalProperties: false
+              properties:
+                query:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+                  default: 5
+      responses:
+        "200":
+          description: A grounded answer and the retrieved sources cited by the model.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [query, answer, citations]
+                properties:
+                  query:
+                    type: string
+                  answer:
+                    type: string
+                  citations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Citation"
+        "400":
+          description: The answer request is invalid.
+        "502":
+          description: Embedding, retrieval, or answer generation service returned an error.
 components:
   schemas:
     Document:
@@ -168,3 +211,15 @@ components:
           type: string
         score:
           type: number
+    Citation:
+      type: object
+      required: [document_id, filename, chunk_index]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+        chunk_index:
+          type: integer
+          minimum: 0

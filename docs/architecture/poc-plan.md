@@ -153,10 +153,11 @@ until that extension is approved.
 1. **Complete:** Select local Ollama models and initial RabbitMQ retry defaults.
 2. **Complete:** Implement the Go upload API and worker, explicit Goose schema
    migrations, Docling conversion, Ollama embeddings, and Qdrant indexing.
-3. **In progress:** Add hybrid retrieval and evaluate it with representative
-   documents and queries, then implement grounded answer generation with
-   citations and a basic TypeScript UI.
-4. Evaluate retrieval quality and operational behavior with representative
-   documents and queries.
-5. Review whether additional service boundaries or Elasticsearch are
+3. **Complete:** Add hybrid retrieval and a judgment set/evaluation command
+   for representative documents and queries.
+4. **In progress:** Evaluate retrieval quality and operational behavior against
+   the representative set.
+5. **In progress:** Prototype grounded answer generation with citations; add
+   the basic TypeScript UI after validating the API workflow.
+6. Review whether additional service boundaries or Elasticsearch are
    justified by measured requirements.
