@@ -3,6 +3,9 @@
 This benchmark uses private/local PDF fixtures and judgments under `data/`.
 That directory is Git-ignored; do not commit the PDFs, dataset JSON, or raw
 answer output. This document tracks the procedure and aggregate results only.
+Use it as a functional smoke/regression check for the fixed local model
+configuration, not to compare models or configurations or claim general RAG
+quality.
 
 ## Local files
 

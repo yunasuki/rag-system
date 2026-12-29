@@ -2,14 +2,15 @@
 
 ## Background
 
-This repository is a local proof of concept for retrieval-augmented generation
-(RAG). RAG combines information retrieved from a document collection with a
-language model, so generated responses can be grounded in source material.
+This repository is a local proof of concept and engineering showcase for a
+retrieval-augmented generation (RAG) document Q&A application. It demonstrates
+an end-to-end software workflow: ingest documents, retrieve relevant passages,
+and generate answers grounded in source material.
 
-The project explores a document workflow: ingest documents, retrieve relevant
-passages for a question, and generate an answer with references back to those
-passages. It is intended for architecture and technology validation, not as a
-deployed product or a supported public API.
+The goal is a coherent, well-structured implementation—not to find the best
+model or configuration, and not to build a production service. The POC uses
+one documented local model setup; evaluation is a functional smoke/regression
+check rather than a model comparison.
 
 ## Current architecture
 
@@ -186,21 +187,23 @@ The local PDF procedure and aggregate historical results are tracked in
 runs are recorded in the local PostgreSQL database; the PDFs, dataset, and
 detailed answer output remain local under the Git-ignored `data/` directory.
 
-These results establish that indexing and retrieval are working for the tested
-documents, but they are not yet a broad or reproducible retrieval-quality
-baseline. Passage judgments use current chunk indices and should be rechecked
-if documents are reingested with different chunking. Retrieval metrics do not
-establish answer correctness. Local datasets and documents may be kept under
-the Git-ignored `data/` directory.
+These results show the indexing and retrieval path working for this small
+local sample. They are not a broad retrieval-quality baseline or a comparison
+of models/configurations. Passage judgments use current chunk indices and
+should be rechecked if documents are reingested with different chunking.
+Retrieval metrics do not establish answer correctness. Local datasets and
+documents may be kept under the Git-ignored `data/` directory.
 
 Answer generation is an early prototype. Citations help trace generated claims
 to retrieved passages but do not guarantee that the model interpreted them
 correctly, especially for tables and financial figures. Retrieval quality,
 operational behavior, and answer grounding still need broader validation.
 
-There is no frontend yet. Authentication, tenant isolation, and document-level
-authorization are not implemented, so this proof of concept is not suitable
-for exposing as a user-facing service.
+The backend workflow is implemented, but there is no frontend or
+authentication yet. A basic authenticated UI is the next planned vertical
+slice. Tenant isolation and production-grade authorization are out of scope
+unless the POC requirements change; do not expose this prototype as a
+user-facing service.
 
 ## License
 
