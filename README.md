@@ -22,8 +22,9 @@ logic.
 The local proof of concept uses:
 
 - **PostgreSQL** as the source of truth for document metadata and ingestion
-  status, with runtime data in the `rag` schema and benchmark history in
-  `evaluation` (`public` is reserved for the Goose migration ledger).
+  status, with the single local account and sessions in `auth`, application
+  data in `rag`, and optional benchmark history in `evaluation` (`public` is
+  reserved for the Goose migration ledger).
 - **RabbitMQ** to queue ingestion work and handle retries.
 - **Docling** to convert PDFs and text documents, with OCR enabled for scanned
   PDFs.
@@ -31,74 +32,65 @@ The local proof of concept uses:
 - **Qdrant** as a derived index of document chunks, vectors, and source
   metadata.
 
-The API and worker can run as local Go processes or as optional Compose
-services. PostgreSQL, RabbitMQ, Qdrant, and Docling are orchestrated locally
-with Docker Compose; Ollama runs natively in the current development setup.
+The API, ingestion worker, and web UI run in Docker containers. PostgreSQL,
+RabbitMQ, Qdrant, and Docling are orchestrated with Docker Compose; Ollama runs
+natively in the current development setup. Go and Node are needed inside the
+container builds, not as host binaries.
 The [POC architecture plan](docs/architecture/poc-plan.md) describes the
 technology choices and intended boundaries in more detail.
 
 ## Running and testing locally
 
-Requires Go, Docker Compose, and Ollama. Copy `.env.example` to `.env`, set
-local PostgreSQL and RabbitMQ credentials, then start the dependencies:
+Requires Docker Compose and Ollama. Copy `.env.example` to `.env` and set
+local PostgreSQL and RabbitMQ credentials. Pull the configured models in
+Ollama, then start the infrastructure containers:
 
 ```sh
 test -f .env || cp .env.example .env
-docker compose --env-file .env -f infra/local/compose.yaml up -d
 ollama pull qwen3.5:4b
 ollama pull qwen3-embedding:0.6b
+docker compose --env-file .env \
+  -f infra/local/compose.yaml \
+  -f infra/local/compose.apps.yaml \
+  up -d postgres rabbitmq qdrant docling
 ```
 
-Apply the database migration, then run the API and worker in separate
-repository-root terminals:
+Run database migrations, then create or reset the one local account. The
+bootstrap command prompts for the email and reads the password without echoing
+it:
 
 ```sh
-set -a; . ./.env; set +a
-go run ./services/api-gateway/cmd/migrate
-go run ./services/api-gateway/cmd/server
+docker compose --env-file .env \
+  -f infra/local/compose.yaml \
+  -f infra/local/compose.apps.yaml \
+  run --rm --build migrate
+docker compose --env-file .env \
+  -f infra/local/compose.yaml \
+  -f infra/local/compose.apps.yaml \
+  run --rm --build --no-deps --interactive --tty \
+  --entrypoint /bootstrap-user api
 ```
+
+Start the API, worker, and web UI containers:
 
 ```sh
-set -a; . ./.env; set +a
-go run ./services/ingestion/cmd/worker
+docker compose --env-file .env \
+  -f infra/local/compose.yaml \
+  -f infra/local/compose.apps.yaml \
+  up -d --build api worker web
 ```
 
-The API listens on `127.0.0.1:8080` by default. Upload a document and check
-that it reaches `indexed` before searching or answering:
+Open [http://localhost:5173](http://localhost:5173), sign in with the local
+account, upload a PDF/TXT/Markdown document, and ask questions after it is
+indexed. The corpus is shared; this POC does not implement per-user document
+isolation. Review citations in the UI for important answers. Stop containers
+while preserving named data volumes with:
 
 ```sh
-curl -F 'file=@./document.pdf' http://localhost:8080/documents
-curl -fsS http://localhost:8080/search \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"What does the report say?","limit":5}' | jq
-curl -fsS http://localhost:8080/answer \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"What does the report say?","limit":5}' | jq
+docker compose --env-file .env \
+  -f infra/local/compose.yaml \
+  -f infra/local/compose.apps.yaml down
 ```
-
-The answer endpoint returns model-generated text and citations; review the
-cited passages manually, especially for tables and financial figures.
-
-The committed retrieval smoke-test dataset can be indexed and evaluated with:
-
-```sh
-go run ./services/api-gateway/cmd/retrieval-eval -upload
-go run ./services/api-gateway/cmd/retrieval-eval
-```
-
-For a local dataset with passage judgments and expected answers, pass its path.
-`-answers` also calls `/answer` and prints each expected and generated answer
-with citations for manual review; it does not calculate an automated
-answer-quality score:
-
-```sh
-go run ./services/api-gateway/cmd/retrieval-eval \
-  -dataset data/tests/dataset.json -upload -answers
-```
-
-The local `data/` directory is Git-ignored, so this dataset is available only
-where it has been created. Avoid repeating `-upload` against an already
-populated collection unless duplicate document uploads are intended.
 
 ## Architecture at a glance
 
@@ -156,7 +148,10 @@ corpus-wide.
 ## Project status and limitations
 
 The current prototype includes document ingestion, hybrid retrieval, a small
-retrieval-evaluation tool, and a first grounded-answer flow.
+retrieval-evaluation tool, and a first grounded-answer flow. A basic
+authenticated React UI is now implemented for the single bootstrapped account,
+document upload/status, and asking questions with citations. The API, worker,
+and web UI are built and run in containers.
 
 ### Retrieval evaluation status
 
@@ -199,11 +194,12 @@ to retrieved passages but do not guarantee that the model interpreted them
 correctly, especially for tables and financial figures. Retrieval quality,
 operational behavior, and answer grounding still need broader validation.
 
-The backend workflow is implemented, but there is no frontend or
-authentication yet. A basic authenticated UI is the next planned vertical
-slice. Tenant isolation and production-grade authorization are out of scope
-unless the POC requirements change; do not expose this prototype as a
-user-facing service.
+Authentication and the UI are an initial local POC slice, not production
+security. There is one bootstrapped account and a shared corpus; signup,
+per-user document isolation, and production-grade authorization are out of
+scope. The next step is focused end-to-end validation of the containerized
+login-to-answer workflow. Do not expose this prototype as a user-facing
+service.
 
 ## License
 

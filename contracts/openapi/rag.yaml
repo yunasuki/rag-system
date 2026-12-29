@@ -2,13 +2,76 @@ openapi: 3.1.0
 info:
   title: RAG System API
   version: 0.1.0
-  description: Local proof-of-concept document ingestion and retrieval API.
+  description: Local proof-of-concept document Q&A API with a single bootstrapped account and shared corpus.
+  license:
+    name: MIT
+    identifier: MIT
 servers:
   - url: http://localhost:8080
 paths:
+  /auth/session:
+    post:
+      operationId: createSession
+      summary: Sign in with the locally bootstrapped account.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              additionalProperties: false
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+                password:
+                  type: string
+                  minLength: 12
+                  maxLength: 72
+      responses:
+        "200":
+          description: Authenticated; the API sets an HttpOnly session cookie.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "400":
+          description: The login request is malformed.
+        "401":
+          description: The email or password is invalid.
+    get:
+      operationId: getSession
+      summary: Get the current local account session.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The current authenticated account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "401":
+          description: No valid session exists.
+    delete:
+      operationId: deleteSession
+      summary: End the current session.
+      security: []
+      responses:
+        "204":
+          description: The session was ended and the cookie cleared.
   /healthz:
     get:
       operationId: getHealth
+      summary: Check API and PostgreSQL availability.
+      security: []
       responses:
         "200":
           description: API and PostgreSQL are available.
@@ -24,9 +87,42 @@ paths:
         "503":
           description: PostgreSQL is unavailable.
   /documents:
+    get:
+      operationId: listDocuments
+      summary: List recent documents in the shared local corpus.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+      responses:
+        "200":
+          description: Recent documents and ingestion states.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [documents]
+                properties:
+                  documents:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Document"
+        "400":
+          description: The limit is invalid.
+        "401":
+          description: Authentication is required.
     post:
       operationId: uploadDocument
       summary: Upload a document for asynchronous ingestion.
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
@@ -56,6 +152,8 @@ paths:
                     const: queued
         "400":
           description: The multipart request is invalid or the file is empty.
+        "401":
+          description: Authentication is required.
         "413":
           description: The upload exceeds the configured size limit.
         "415":
@@ -66,6 +164,8 @@ paths:
     get:
       operationId: getDocument
       summary: Get the status and metadata of an uploaded document.
+      security:
+        - sessionCookie: []
       parameters:
         - name: id
           in: path
@@ -84,11 +184,15 @@ paths:
           description: The document ID is invalid.
         "404":
           description: The document does not exist.
+        "401":
+          description: Authentication is required.
   /search:
     post:
       operationId: searchDocuments
       summary: Retrieve relevant document chunks for a question.
       description: When the query names a supported document type, indexed filenames and reporting periods are used to scope hybrid retrieval to matching documents.
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
@@ -124,12 +228,16 @@ paths:
                       $ref: "#/components/schemas/SearchResult"
         "400":
           description: The search request is invalid.
+        "401":
+          description: Authentication is required.
         "502":
           description: Embedding or retrieval service returned an error.
   /answer:
     post:
       operationId: answerQuestion
       summary: Answer a question using retrieved passages with source citations.
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
@@ -167,10 +275,24 @@ paths:
                       $ref: "#/components/schemas/Citation"
         "400":
           description: The answer request is invalid.
+        "401":
+          description: Authentication is required.
         "502":
           description: Embedding, retrieval, or answer generation service returned an error.
 components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: rag_session
   schemas:
+    Session:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
     Document:
       type: object
       required: [id, filename, media_type, status, chunk_count, created_at, updated_at]

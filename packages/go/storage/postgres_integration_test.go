@@ -79,6 +79,8 @@ func TestPostgresStorageIntegration(t *testing.T) {
 SELECT to_regclass('rag.documents') IS NOT NULL
    AND to_regclass('evaluation.retrieval_eval_runs') IS NOT NULL
    AND to_regclass('evaluation.retrieval_eval_cases') IS NOT NULL
+   AND to_regclass('auth.users') IS NOT NULL
+   AND to_regclass('auth.sessions') IS NOT NULL
    AND to_regclass('public.documents') IS NULL
    AND to_regclass('public.retrieval_eval_runs') IS NULL
    AND to_regclass('public.goose_db_version') IS NOT NULL`).Scan(&schemasReady); err != nil {
@@ -124,6 +126,77 @@ SELECT to_regclass('rag.documents') IS NOT NULL
 	}
 	if got.Status != "indexed" || got.ChunkCount != 3 {
 		t.Fatalf("updated document = %+v, want status indexed and chunk count 3", got)
+	}
+	documents, err := ListDocuments(ctx, db, 1)
+	if err != nil {
+		t.Fatalf("list documents: %v", err)
+	}
+	if len(documents) != 1 || documents[0].ID != id {
+		t.Fatalf("most recent documents = %+v, want inserted document %s", documents, id)
+	}
+}
+
+func TestLocalAuthStorageIntegration(t *testing.T) {
+	connectionString := integrationTestDatabaseURL(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := OpenPostgres(ctx, connectionString)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close test database connection: %v", err)
+		}
+	})
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+
+	var suffix string
+	if err := db.QueryRowContext(ctx, "SELECT gen_random_uuid()::text").Scan(&suffix); err != nil {
+		t.Fatalf("generate test account suffix: %v", err)
+	}
+	email := "auth-" + suffix + "@example.test"
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		if _, err := db.ExecContext(cleanupCtx, "DELETE FROM auth.users WHERE email = $1", email); err != nil {
+			t.Errorf("clean up test account: %v", err)
+		}
+	})
+
+	if err := BootstrapLocalUser(ctx, db, email, "test-password-hash"); err != nil {
+		t.Fatalf("bootstrap local user: %v", err)
+	}
+	user, err := AuthUserByEmail(ctx, db, email)
+	if err != nil {
+		t.Fatalf("read local user: %v", err)
+	}
+	if user.Email != email || user.PasswordHash != "test-password-hash" {
+		t.Fatalf("local user = %+v", user)
+	}
+
+	tokenHash := make([]byte, 32)
+	tokenHash[0] = 1
+	expiresAt := time.Now().Add(time.Hour)
+	if err := CreateAuthSession(ctx, db, user.ID, tokenHash, expiresAt); err != nil {
+		t.Fatalf("create auth session: %v", err)
+	}
+	sessionUser, err := AuthUserBySession(ctx, db, tokenHash)
+	if err != nil {
+		t.Fatalf("read auth session: %v", err)
+	}
+	if sessionUser.ID != user.ID || sessionUser.Email != user.Email {
+		t.Fatalf("session user = %+v, want %+v", sessionUser, user)
+	}
+
+	if err := BootstrapLocalUser(ctx, db, email, "updated-test-password-hash"); err != nil {
+		t.Fatalf("update local user: %v", err)
+	}
+	if _, err := AuthUserBySession(ctx, db, tokenHash); err == nil {
+		t.Fatal("account bootstrap should revoke existing sessions")
 	}
 }
 

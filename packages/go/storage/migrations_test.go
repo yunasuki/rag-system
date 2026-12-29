@@ -26,7 +26,7 @@ func TestEmbeddedGooseMigrations(t *testing.T) {
 			versions = append(versions, source.Version)
 		}
 	}
-	if want := []int64{1, 2, 3, 4}; !reflect.DeepEqual(versions, want) {
+	if want := []int64{1, 2, 3, 4, 5}; !reflect.DeepEqual(versions, want) {
 		t.Fatalf("embedded SQL migration versions = %v, want %v", versions, want)
 	}
 }

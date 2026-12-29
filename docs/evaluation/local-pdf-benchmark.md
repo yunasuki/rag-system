@@ -25,19 +25,26 @@ not approved for publication.
 ## Run the benchmark
 
 Start the local dependencies, API, and ingestion worker as described in the
-[README](../../README.md). Apply any pending database migrations, then run from
-the repository root in a shell with the local environment loaded:
+[README](../../README.md). Apply any pending database migrations with the
+containerized API image:
 
 ```sh
-set -a; . ./.env; set +a
-go run ./services/api-gateway/cmd/migrate
+docker compose --env-file .env \
+  -f infra/local/compose.yaml \
+  -f infra/local/compose.apps.yaml \
+  run --rm --build migrate
 ```
 
 Upload and index the fixtures once:
 
 ```sh
-go run ./services/api-gateway/cmd/retrieval-eval \
-  -dataset data/tests/dataset.json -upload -answers
+docker run --rm --entrypoint /retrieval-eval --network rag-system_default --env-file .env \
+  -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 \
+  -e RABBITMQ_HOST=rabbitmq -e RABBITMQ_PORT=5672 \
+  -e QDRANT_URL=http://qdrant:6333 \
+  -v "$PWD/data/tests:/data/tests:ro" \
+  rag-system-api \
+  -api-url http://api:8080 -dataset /data/tests/dataset.json -upload -answers
 ```
 
 The command waits for each uploaded document to be indexed, evaluates search
@@ -45,16 +52,27 @@ at `k=5`, and prints generated answers and citations for manual review. Repeat
 the evaluation against that same indexed corpus without `-upload`:
 
 ```sh
-go run ./services/api-gateway/cmd/retrieval-eval \
-  -dataset data/tests/dataset.json -answers
+docker run --rm --entrypoint /retrieval-eval --network rag-system_default --env-file .env \
+  -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 \
+  -e RABBITMQ_HOST=rabbitmq -e RABBITMQ_PORT=5672 \
+  -e QDRANT_URL=http://qdrant:6333 \
+  -v "$PWD/data/tests:/data/tests:ro" \
+  rag-system-api \
+  -api-url http://api:8080 -dataset /data/tests/dataset.json -answers
 ```
 
 To interactively label each generated answer and save those judgments with the
 run, add `-review-answers`:
 
 ```sh
-go run ./services/api-gateway/cmd/retrieval-eval \
-  -dataset data/tests/dataset.json -answers -review-answers
+docker run --rm --interactive --entrypoint /retrieval-eval --network rag-system_default --env-file .env \
+  -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 \
+  -e RABBITMQ_HOST=rabbitmq -e RABBITMQ_PORT=5672 \
+  -e QDRANT_URL=http://qdrant:6333 \
+  -v "$PWD/data/tests:/data/tests:ro" \
+  rag-system-api \
+  -api-url http://api:8080 -dataset /data/tests/dataset.json \
+  -answers -review-answers
 ```
 
 For each question, compare the answer with its expected answer and the cited
@@ -85,21 +103,33 @@ The evaluation tables are added by Goose migration 0002, moved into the
 `evaluation` schema by migration 0003, and extended with manual answer labels
 by migration 0004. Application document metadata lives in
 the `rag` schema; `public` contains the Goose migration ledger. Apply pending
-migrations with `go run ./services/api-gateway/cmd/migrate` before running the evaluator.
+migrations with the containerized migration command before running the evaluator.
 Records live in the local PostgreSQL database and will be lost if its data
 volume is reset, so export results you need to keep.
 
 To inspect recent runs:
 
 ```sh
-go run ./services/api-gateway/cmd/retrieval-eval -list-runs
+docker run --rm --entrypoint /retrieval-eval --network rag-system_default --env-file .env \
+  -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 \
+  -e RABBITMQ_HOST=rabbitmq -e RABBITMQ_PORT=5672 \
+  -e QDRANT_URL=http://qdrant:6333 \
+  rag-system-api -list-runs
 ```
 
 List more runs or inspect a specific run's per-question metrics:
 
 ```sh
-go run ./services/api-gateway/cmd/retrieval-eval -list-runs -runs-limit 50
-go run ./services/api-gateway/cmd/retrieval-eval -show-run 3
+docker run --rm --entrypoint /retrieval-eval --network rag-system_default --env-file .env \
+  -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 \
+  -e RABBITMQ_HOST=rabbitmq -e RABBITMQ_PORT=5672 \
+  -e QDRANT_URL=http://qdrant:6333 \
+  rag-system-api -list-runs -runs-limit 50
+docker run --rm --entrypoint /retrieval-eval --network rag-system_default --env-file .env \
+  -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 \
+  -e RABBITMQ_HOST=rabbitmq -e RABBITMQ_PORT=5672 \
+  -e QDRANT_URL=http://qdrant:6333 \
+  rag-system-api -show-run 3
 ```
 
 These commands use the same local PostgreSQL configuration and do not call the

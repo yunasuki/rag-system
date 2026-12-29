@@ -25,6 +25,40 @@ type IndexedDocument struct {
 	Filename string
 }
 
+func ListDocuments(ctx context.Context, db *sql.DB, limit int) ([]Document, error) {
+	rows, err := db.QueryContext(ctx, `
+SELECT id, filename, media_type, status, error, chunk_count, created_at, updated_at
+FROM rag.documents
+ORDER BY created_at DESC
+LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list documents: %w", err)
+	}
+	defer rows.Close()
+
+	documents := make([]Document, 0)
+	for rows.Next() {
+		var document Document
+		if err := rows.Scan(
+			&document.ID,
+			&document.Filename,
+			&document.MediaType,
+			&document.Status,
+			&document.Error,
+			&document.ChunkCount,
+			&document.CreatedAt,
+			&document.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan document: %w", err)
+		}
+		documents = append(documents, document)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate documents: %w", err)
+	}
+	return documents, nil
+}
+
 func OpenPostgres(ctx context.Context, connectionString string) (*sql.DB, error) {
 	db, err := sql.Open("pgx", connectionString)
 	if err != nil {

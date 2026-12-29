@@ -18,6 +18,7 @@ type Config struct {
 	EmbeddingModel   string
 	QdrantURL        string
 	QdrantCollection string
+	WebOrigin        string
 	MaxUploadBytes   int64
 	MaxRetries       int
 	RetryDelayMillis int32
@@ -33,6 +34,7 @@ func Load() (Config, error) {
 		EmbeddingModel:   env("OLLAMA_EMBEDDING_MODEL", "qwen3-embedding:0.6b"),
 		QdrantURL:        env("QDRANT_URL", "http://localhost:6333"),
 		QdrantCollection: env("QDRANT_COLLECTION", "rag_chunks"),
+		WebOrigin:        env("WEB_ORIGIN", "http://localhost:5173"),
 		MaxUploadBytes:   25 << 20,
 		MaxRetries:       3,
 		RetryDelayMillis: 5000,
@@ -58,6 +60,11 @@ func Load() (Config, error) {
 	}
 	if cfg.MaxRetries < 0 || cfg.MaxRetries > 10 {
 		return Config{}, fmt.Errorf("INGESTION_MAX_RETRIES must be between 0 and 10")
+	}
+	origin, err := url.Parse(cfg.WebOrigin)
+	if err != nil || (origin.Scheme != "http" && origin.Scheme != "https") || origin.Host == "" ||
+		origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
+		return Config{}, fmt.Errorf("WEB_ORIGIN must be an HTTP origin without a path")
 	}
 
 	cfg.PostgresURL, err = postgresURL()

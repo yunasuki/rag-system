@@ -14,6 +14,7 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -82,6 +83,7 @@ type evaluation struct {
 
 func main() {
 	apiURL := flag.String("api-url", "http://localhost:8080", "base URL of the RAG API")
+	apiEmail := flag.String("api-email", os.Getenv("RAG_API_EMAIL"), "email for API authentication (or RAG_API_EMAIL)")
 	datasetPath := flag.String("dataset", "tests/retrieval/dataset.json", "path to the retrieval dataset")
 	databaseURL := flag.String("database-url", "", "PostgreSQL connection URL (defaults to DATABASE_URL or local config)")
 	limit := flag.Int("k", 5, "number of ranked results to evaluate (1-20)")
@@ -140,6 +142,10 @@ func main() {
 		}
 		return
 	}
+	apiPassword := os.Getenv("RAG_API_PASSWORD")
+	if *apiEmail == "" || apiPassword == "" {
+		log.Fatal("set RAG_API_EMAIL and RAG_API_PASSWORD to authenticate with the API")
+	}
 
 	recorder := postgresEvaluationRecorder{db: db}
 	metadata := storage.RetrievalEvaluationRun{
@@ -151,7 +157,10 @@ func main() {
 	if *reviewAnswers {
 		reviewer = terminalAnswerReviewer{reader: bufio.NewReader(os.Stdin), output: os.Stdout}
 	}
-	if err := runWithReviewer(ctx, *apiURL, *datasetPath, *limit, *upload, *answers, *waitTimeout, recorder, metadata, reviewer); err != nil {
+	if err := runWithAPIAuth(ctx, *apiURL, *datasetPath, *limit, *upload, *answers, *waitTimeout, recorder, metadata, reviewer, apiCredentials{
+		Email:    *apiEmail,
+		Password: apiPassword,
+	}); err != nil {
 		fmt.Fprintln(os.Stderr, "retrieval evaluation:", err)
 		os.Exit(1)
 	}
@@ -282,6 +291,11 @@ type postgresEvaluationRecorder struct {
 	db *sql.DB
 }
 
+type apiCredentials struct {
+	Email    string
+	Password string
+}
+
 func (r postgresEvaluationRecorder) Start(ctx context.Context, run storage.RetrievalEvaluationRun) (int64, error) {
 	return storage.StartRetrievalEvaluation(ctx, r.db, run)
 }
@@ -351,6 +365,10 @@ func (r terminalAnswerReviewer) Review() (string, error) {
 }
 
 func runWithReviewer(ctx context.Context, apiURL, datasetPath string, limit int, upload, evaluateAnswers bool, waitTimeout time.Duration, recorder evaluationRecorder, metadata storage.RetrievalEvaluationRun, reviewer answerReviewer) (runErr error) {
+	return runWithAPIAuth(ctx, apiURL, datasetPath, limit, upload, evaluateAnswers, waitTimeout, recorder, metadata, reviewer, apiCredentials{})
+}
+
+func runWithAPIAuth(ctx context.Context, apiURL, datasetPath string, limit int, upload, evaluateAnswers bool, waitTimeout time.Duration, recorder evaluationRecorder, metadata storage.RetrievalEvaluationRun, reviewer answerReviewer, credentials apiCredentials) (runErr error) {
 	if limit < 1 || limit > 20 {
 		return fmt.Errorf("K must be between 1 and 20")
 	}
@@ -410,7 +428,19 @@ func runWithReviewer(ctx context.Context, apiURL, datasetPath string, limit int,
 		}()
 	}
 	apiURL = strings.TrimRight(apiURL, "/")
-	client := &http.Client{Timeout: 2 * time.Minute}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return fmt.Errorf("create API session cookie jar: %w", err)
+	}
+	client := &http.Client{Timeout: 2 * time.Minute, Jar: jar}
+	if credentials.Email != "" || credentials.Password != "" {
+		if credentials.Email == "" || credentials.Password == "" {
+			return fmt.Errorf("both API email and password are required")
+		}
+		if err := loginAPI(ctx, client, apiURL, credentials); err != nil {
+			return err
+		}
+	}
 	if upload {
 		for i, doc := range data.Documents {
 			fmt.Printf("Preparing %d/%d: %s\n", i+1, len(data.Documents), doc.Filename)
@@ -524,6 +554,28 @@ func runWithReviewer(ctx context.Context, apiURL, datasetPath string, limit int,
 			return fmt.Errorf("complete persisted evaluation run %d: %w", runID, err)
 		}
 		fmt.Printf("Saved evaluation run %d to PostgreSQL\n", runID)
+	}
+	return nil
+}
+
+func loginAPI(ctx context.Context, client *http.Client, apiURL string, credentials apiCredentials) error {
+	body, err := json.Marshal(map[string]string{"email": credentials.Email, "password": credentials.Password})
+	if err != nil {
+		return fmt.Errorf("encode API login request: %w", err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL+"/auth/session", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("create API login request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("log in to API: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		return fmt.Errorf("API login returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
 	}
 	return nil
 }

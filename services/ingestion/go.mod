@@ -3,7 +3,7 @@ module github.com/yunasuki/rag-system/services/ingestion
 go 1.27.5
 
 require (
-	github.com/rabbitmq/amqp091-go v1.10.0
+	github.com/rabbitmq/amqp091-go v1.17.0
 	github.com/yunasuki/rag-system/packages/go v0.0.0
 )
 

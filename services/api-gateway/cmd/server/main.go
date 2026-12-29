@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -40,6 +41,7 @@ type server struct {
 	queue        *queue.Client
 	searchClient searcher
 	answerClient answerer
+	auth         authRepository
 }
 
 func validUUID(value string) bool {
@@ -88,17 +90,22 @@ func main() {
 		queue:        q,
 		searchClient: search.NewClient(cfg.OllamaURL, cfg.EmbeddingModel, cfg.QdrantURL, cfg.QdrantCollection),
 		answerClient: generation.NewClient(cfg.OllamaURL, cfg.ChatModel),
+		auth:         postgresAuthRepository{db: db},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
-	mux.HandleFunc("POST /documents", s.uploadDocument)
-	mux.HandleFunc("GET /documents/{id}", s.getDocument)
-	mux.HandleFunc("POST /search", s.searchDocuments)
-	mux.HandleFunc("POST /answer", s.answerQuestion)
+	mux.HandleFunc("POST /auth/session", s.createSession)
+	mux.HandleFunc("GET /auth/session", s.currentSession)
+	mux.HandleFunc("DELETE /auth/session", s.deleteSession)
+	mux.Handle("GET /documents", s.requireAuth(http.HandlerFunc(s.listDocuments)))
+	mux.Handle("POST /documents", s.requireAuth(http.HandlerFunc(s.uploadDocument)))
+	mux.Handle("GET /documents/{id}", s.requireAuth(http.HandlerFunc(s.getDocument)))
+	mux.Handle("POST /search", s.requireAuth(http.HandlerFunc(s.searchDocuments)))
+	mux.Handle("POST /answer", s.requireAuth(http.HandlerFunc(s.answerQuestion)))
 
 	httpServer := &http.Server{
 		Addr:              cfg.APIAddr,
-		Handler:           mux,
+		Handler:           s.checkOrigin(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -244,6 +251,25 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, doc)
+}
+
+func (s *server) listDocuments(w http.ResponseWriter, r *http.Request) {
+	limit := 100
+	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed < 1 || parsed > 200 {
+			http.Error(w, "limit must be between 1 and 200", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+	}
+	documents, err := storage.ListDocuments(r.Context(), s.db, limit)
+	if err != nil {
+		log.Printf("list documents: %v", err)
+		http.Error(w, "could not list documents", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"documents": documents})
 }
 
 func (s *server) searchDocuments(w http.ResponseWriter, r *http.Request) {

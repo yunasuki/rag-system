@@ -15,13 +15,16 @@ production or enterprise-readiness effort.
 - **Backend:** Go.
 - **Frontend:** TypeScript with React and Vite.
 - **Frontend package manager:** pnpm.
+- **Frontend runtime:** Build and run the React/Vite UI in a pinned Node LTS
+  container; no host Node runtime is required.
 - **Frontend-facing API:** REST over HTTP/JSON, described with OpenAPI.
 - **Internal service calls:** Defer gRPC until backend components become
   independently deployed services and need synchronous RPC. The POC's
   ingestion workflow uses RabbitMQ for asynchronous work.
 - **Database:** PostgreSQL is the source of truth for document metadata and
-  ingestion state; evaluation history is stored separately. Authentication
-  data design will be decided with the minimal auth slice.
+  ingestion state; evaluation history is stored separately. A single
+  bootstrapped local account and its sessions live in the `auth` schema. The
+  document corpus is shared; there is no per-user isolation.
 - **Database schema changes:** Use Goose with numbered SQL migrations in the
   shared storage package. Run migrations explicitly before launching services;
   API and worker startup validate the schema and fail fast rather than applying
@@ -65,7 +68,8 @@ Implement one end-to-end vertical slice:
    Qdrant.
 3. Accept a question, retrieve relevant chunks, and generate a grounded answer
    with citations.
-4. Include basic authentication and a TypeScript UI to exercise the workflow.
+4. Include login for one locally bootstrapped account and a TypeScript UI to
+   exercise the workflow. The account accesses a shared corpus.
 5. Run focused automated checks and a small retrieval/answer smoke evaluation
    using the fixed local configuration.
 
@@ -81,9 +85,9 @@ replacement practical, without creating speculative abstraction layers.
 
 Treat Qdrant as a derived, rebuildable index; PostgreSQL remains authoritative.
 Design indexing so failed updates can be retried and deleted documents can be
-removed from the index. Decide the basic auth and document-visibility behavior
-before implementing it; any access restriction must be enforced by the API,
-not only by the UI. Do not imply tenant isolation unless it is implemented.
+removed from the index. The POC login gates API routes, but does not partition
+documents by user. Do not imply tenant isolation or production-grade
+authorization.
 
 ## POC repository structure
 
@@ -92,7 +96,7 @@ rag-system/
 ├── AGENTS.md
 ├── README.md
 ├── apps/
-│   └── web/                  # Add when the frontend slice is implemented
+│   └── web/                  # React/Vite user interface
 ├── packages/
 │   └── go/                   # Small Go packages shared by the API and worker
 │       ├── config/
@@ -103,6 +107,7 @@ rag-system/
 │   ├── api-gateway/
 │   │   ├── cmd/server/
 │   │   ├── cmd/migrate/
+│   │   ├── cmd/bootstrap-user/
 │   │   ├── Dockerfile          # API and one-shot migration image
 │   │   └── go.mod
 │   └── ingestion/
@@ -137,14 +142,12 @@ infrastructure or search services.
 
 ## Still open
 
-- Basic auth behavior: account provisioning, session handling, and whether the
-  demo corpus is shared or isolated between users.
 - Maximum document sizes and connector scope.
 - RabbitMQ retry behavior needed for reliable local demonstrations.
 - Ollama runs natively for local development; Docling and other infrastructure
-  run in Docker. The API and worker can run on the host for fast iteration or
-  as Compose app-overlay containers. In the overlay they use Compose service
-  names for dependencies and `host.docker.internal` for native Ollama.
+  run in Docker. The API, worker, and web UI run in Compose containers; they use
+  Compose service names for dependencies and `host.docker.internal` for native
+  Ollama.
 - Model/configuration comparisons, enterprise multi-tenancy, and production
   deployment are explicitly out of scope for this POC.
 
@@ -160,9 +163,9 @@ infrastructure or search services.
    The local PDF procedure and aggregate results are tracked in
    [the local PDF benchmark](../evaluation/local-pdf-benchmark.md); its PDFs
    and dataset remain Git-ignored local data.
-4. **Next:** Decide minimal auth and document-visibility behavior, then build
-   the React UI for login, document upload/status, and asking questions with
-   cited answers.
-5. **After the vertical slice:** Add focused end-to-end checks and make the
-   local setup/demo instructions straightforward. Defer production
+4. **Complete:** Add a bootstrap command for the single local account,
+   database-backed HttpOnly sessions, API route protection, and the React UI
+   for login, document upload/status, and asking questions with cited answers.
+5. **In progress:** Add focused end-to-end checks and keep the container-first
+   setup/demo instructions straightforward. Defer production
    infrastructure, broad benchmarks, and model/configuration comparisons.

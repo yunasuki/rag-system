@@ -2,3 +2,5 @@
 .env.*
 !.env.example
 /data/
+node_modules/
+apps/web/dist/
