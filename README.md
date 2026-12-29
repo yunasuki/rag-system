@@ -147,11 +147,16 @@ corpus-wide.
 
 ## Project status and limitations
 
-The current prototype includes document ingestion, hybrid retrieval, a small
-retrieval-evaluation tool, and a first grounded-answer flow. A basic
-authenticated React UI is now implemented for the single bootstrapped account,
-document upload/status, and asking questions with citations. The API, worker,
-and web UI are built and run in containers.
+The core local POC vertical slice is implemented: document ingestion, hybrid
+retrieval, grounded answers with citations, a small retrieval-evaluation tool,
+and a React UI for the single bootstrapped account, document upload/status, and
+questions. The API, worker, and web UI are built and run in containers.
+
+Development is paused at this scope rather than continuing to add features.
+Container builds, Go tests, isolated PostgreSQL integration tests, and
+dependency checks have passed. A browser-level end-to-end login-to-answer
+check has not been run, so the setup below describes how to try the workflow
+locally rather than claiming that full-stack acceptance testing is complete.
 
 ### Retrieval evaluation status
 
@@ -197,9 +202,7 @@ operational behavior, and answer grounding still need broader validation.
 Authentication and the UI are an initial local POC slice, not production
 security. There is one bootstrapped account and a shared corpus; signup,
 per-user document isolation, and production-grade authorization are out of
-scope. The next step is focused end-to-end validation of the containerized
-login-to-answer workflow. Do not expose this prototype as a user-facing
-service.
+scope. Do not expose this prototype as a user-facing service.
 
 ## License
 
