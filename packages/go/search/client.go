@@ -40,6 +40,10 @@ func NewClient(ollamaURL, model, qdrantURL, collection string) *Client {
 }
 
 func (c *Client) Search(ctx context.Context, query string, limit int) ([]Result, error) {
+	return c.SearchInDocuments(ctx, query, limit, nil)
+}
+
+func (c *Client) SearchInDocuments(ctx context.Context, query string, limit int, documentIDs []string) ([]Result, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, fmt.Errorf("search query must not be empty")
@@ -74,12 +78,20 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]Result,
 			"limit": limit * 2,
 		})
 	}
-	requestBody, err := json.Marshal(map[string]any{
+	request := map[string]any{
 		"prefetch":     prefetch,
 		"query":        map[string]any{"rrf": map[string]any{"k": 60}},
 		"limit":        limit,
 		"with_payload": true,
-	})
+	}
+	if len(documentIDs) > 0 {
+		filter := documentFilter(documentIDs)
+		request["filter"] = filter
+		for _, item := range prefetch {
+			item.(map[string]any)["filter"] = filter
+		}
+	}
+	requestBody, err := json.Marshal(request)
 	if err != nil {
 		return nil, fmt.Errorf("encode Qdrant query: %w", err)
 	}
@@ -136,6 +148,26 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]Result,
 		results = append(results, result)
 	}
 	return results, nil
+}
+
+func documentFilter(documentIDs []string) map[string]any {
+	values := make([]string, 0, len(documentIDs))
+	seen := make(map[string]bool, len(documentIDs))
+	for _, id := range documentIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		values = append(values, id)
+	}
+	return map[string]any{
+		"must": []any{
+			map[string]any{
+				"key":   "document_id",
+				"match": map[string]any{"any": values},
+			},
+		},
+	}
 }
 
 func (c *Client) embed(ctx context.Context, text string) ([]float32, error) {

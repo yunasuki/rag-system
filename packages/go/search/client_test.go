@@ -36,6 +36,7 @@ func TestSearchEmbedsAndFusesDenseAndSparseResults(t *testing.T) {
 				Query       map[string]map[string]int `json:"query"`
 				Limit       int                       `json:"limit"`
 				WithPayload bool                      `json:"with_payload"`
+				Filter      json.RawMessage           `json:"filter"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Errorf("decode Qdrant request: %v", err)
@@ -79,6 +80,58 @@ func TestSearchEmbedsAndFusesDenseAndSparseResults(t *testing.T) {
 	}
 	if results[0] != want {
 		t.Errorf("result = %+v, want %+v", results[0], want)
+	}
+}
+
+func TestSearchInDocumentsFiltersEveryHybridQueryStage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/embed":
+			_, _ = fmt.Fprint(w, `{"embeddings":[[0.1,0.2]]}`)
+		case "/collections/test/points/query":
+			var request struct {
+				Prefetch []struct {
+					Filter map[string]any `json:"filter"`
+				} `json:"prefetch"`
+				Filter map[string]any `json:"filter"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("decode Qdrant request: %v", err)
+			}
+			if len(request.Prefetch) != 2 {
+				t.Fatalf("got %d prefetches, want dense and sparse", len(request.Prefetch))
+			}
+			for i, filter := range append([]map[string]any{request.Filter}, request.Prefetch[0].Filter, request.Prefetch[1].Filter) {
+				encoded, err := json.Marshal(filter)
+				if err != nil {
+					t.Fatalf("encode filter: %v", err)
+				}
+				var parsed struct {
+					Must []struct {
+						Key   string `json:"key"`
+						Match struct {
+							Any []string `json:"any"`
+						} `json:"match"`
+					} `json:"must"`
+				}
+				if err := json.Unmarshal(encoded, &parsed); err != nil {
+					t.Fatalf("decode filter %d: %v", i, err)
+				}
+				if len(parsed.Must) != 1 || parsed.Must[0].Key != "document_id" ||
+					!reflect.DeepEqual(parsed.Must[0].Match.Any, []string{"doc-1", "doc-2"}) {
+					t.Errorf("filter %d = %s", i, encoded)
+				}
+			}
+			_, _ = fmt.Fprint(w, `{"result":{"points":[]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "test-embedding", server.URL, "test")
+	if _, err := client.SearchInDocuments(context.Background(), "September 2026 banking disclosure", 5, []string{"doc-1", "doc-2", "doc-1"}); err != nil {
+		t.Fatal(err)
 	}
 }
 

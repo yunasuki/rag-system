@@ -25,11 +25,12 @@ func TestAnswerSendsRetrievedPassagesAndMapsCitations(t *testing.T) {
 				Content string `json:"content"`
 			} `json:"messages"`
 			Stream bool `json:"stream"`
+			Think  bool `json:"think"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode chat request: %v", err)
 		}
-		if request.Model != "test-chat" || request.Stream {
+		if request.Model != "test-chat" || request.Stream || request.Think {
 			t.Errorf("unexpected chat options: %+v", request)
 		}
 		if len(request.Messages) != 2 || !strings.Contains(request.Messages[1].Content, "Evidence passage") {

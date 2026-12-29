@@ -27,6 +27,7 @@ import (
 
 type searcher interface {
 	Search(context.Context, string, int) ([]search.Result, error)
+	SearchInDocuments(context.Context, string, int, []string) ([]search.Result, error)
 }
 
 type answerer interface {
@@ -250,7 +251,7 @@ func (s *server) searchDocuments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	results, err := s.searchClient.Search(r.Context(), request.Query, request.Limit)
+	results, err := s.searchPassages(r.Context(), request.Query, request.Limit)
 	if err != nil {
 		log.Printf("search request failed: %v", err)
 		http.Error(w, "search service unavailable", http.StatusBadGateway)
@@ -267,7 +268,7 @@ func (s *server) answerQuestion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	passages, err := s.searchClient.Search(r.Context(), request.Query, request.Limit)
+	passages, err := s.searchPassages(r.Context(), request.Query, request.Limit)
 	if err != nil {
 		log.Printf("answer retrieval failed: %v", err)
 		http.Error(w, "search service unavailable", http.StatusBadGateway)
@@ -284,6 +285,29 @@ func (s *server) answerQuestion(w http.ResponseWriter, r *http.Request) {
 		"answer":    response.Answer,
 		"citations": response.Citations,
 	})
+}
+
+func (s *server) searchPassages(ctx context.Context, query string, limit int) ([]search.Result, error) {
+	if !search.HasDocumentTypeClue(query) {
+		return s.searchClient.Search(ctx, query, limit)
+	}
+	indexedDocuments, err := storage.ListIndexedDocuments(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	documents := make([]search.Document, 0, len(indexedDocuments))
+	for _, document := range indexedDocuments {
+		documents = append(documents, search.Document{ID: document.ID, Filename: document.Filename})
+	}
+	return searchPassagesInDocuments(ctx, s.searchClient, query, limit, documents)
+}
+
+func searchPassagesInDocuments(ctx context.Context, searchClient searcher, query string, limit int, documents []search.Document) ([]search.Result, error) {
+	documentIDs := search.ResolveDocumentIDs(query, documents)
+	if len(documentIDs) == 0 {
+		return []search.Result{}, nil
+	}
+	return searchClient.SearchInDocuments(ctx, query, limit, documentIDs)
 }
 
 type queryRequest struct {

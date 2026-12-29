@@ -23,7 +23,9 @@ generation before committing to a full microservices deployment.
   API and worker startup validate the schema and fail fast rather than applying
   DDL.
 - **Vector/search retrieval:** Qdrant for vector retrieval and initial hybrid
-  (dense + BM25) search.
+  (dense + BM25) search. Resolve explicit document type and reporting-period
+  clues against indexed metadata, then apply Qdrant document-ID filters rather
+  than mixing filenames into chunk vectors.
 - **Ingestion jobs:** RabbitMQ for durable asynchronous document-ingestion
   jobs. Keep the queue workflow focused on ingestion rather than introducing a
   general-purpose event platform. Use bounded retries and a dead-letter queue
@@ -155,9 +157,15 @@ until that extension is approved.
    migrations, Docling conversion, Ollama embeddings, and Qdrant indexing.
 3. **Complete:** Add hybrid retrieval and a judgment set/evaluation command
    for representative documents and queries.
-4. **In progress:** Evaluate retrieval quality and operational behavior against
-   the representative set.
-5. **In progress:** Prototype grounded answer generation with citations; add
-   the basic TypeScript UI after validating the API workflow.
+4. **In progress:** Broaden retrieval evaluation beyond the initial smoke test.
+   The evaluator supports document- and passage-level metrics. Across two
+   consecutive runs of a local 13-question, six-document PDF set, document
+   MRR@5 and Recall@5 were 1.000; passage MRR@5 varied from 0.637 to 0.644
+   and Recall@5 from 0.962 to 1.000. Investigate repeatability and expand the
+   shareable benchmark before treating retrieval as validated.
+5. **In progress:** Prototype grounded answer generation with citations.
+   The evaluator can print generated answers alongside expected answers for
+   manual review, but does not score answer quality automatically. Add the
+   basic TypeScript UI after validating the API workflow.
 6. Review whether additional service boundaries or Elasticsearch are
    justified by measured requirements.

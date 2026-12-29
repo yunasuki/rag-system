@@ -65,6 +65,7 @@ func (c *Client) Answer(ctx context.Context, query string, passages []search.Res
 			{"role": "user", "content": fmt.Sprintf("Question:\n%s\n\nDocument passages:\n%s", query, contextBuilder.String())},
 		},
 		"stream": false,
+		"think":  false,
 		"format": map[string]any{
 			"type": "object",
 			"properties": map[string]any{

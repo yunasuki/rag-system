@@ -27,22 +27,43 @@ type document struct {
 }
 
 type question struct {
-	Query             string   `json:"query"`
-	RelevantDocuments []string `json:"relevant_documents"`
+	Query             string    `json:"query"`
+	RelevantDocuments []string  `json:"relevant_documents"`
+	ExpectedAnswer    string    `json:"expected_answer,omitempty"`
+	RelevantPassages  []passage `json:"relevant_passages,omitempty"`
+}
+
+type passage struct {
+	Filename   string `json:"filename"`
+	ChunkIndex int    `json:"chunk_index"`
 }
 
 type searchResult struct {
-	Filename string `json:"filename"`
+	Filename   string `json:"filename"`
+	ChunkIndex int    `json:"chunk_index"`
 }
 
 type searchResponse struct {
 	Results []searchResult `json:"results"`
 }
 
+type answerCitation struct {
+	Filename   string `json:"filename"`
+	ChunkIndex int    `json:"chunk_index"`
+}
+
+type answerResponse struct {
+	Answer    string           `json:"answer"`
+	Citations []answerCitation `json:"citations"`
+}
+
 type evaluation struct {
-	Query  string
-	MRR    float64
-	Recall float64
+	Query         string
+	MRR           float64
+	Recall        float64
+	PassageMRR    float64
+	PassageRecall float64
+	HasPassages   bool
 }
 
 func main() {
@@ -50,16 +71,17 @@ func main() {
 	datasetPath := flag.String("dataset", "tests/retrieval/dataset.json", "path to the retrieval dataset")
 	limit := flag.Int("k", 5, "number of ranked results to evaluate (1-20)")
 	upload := flag.Bool("upload", false, "upload the dataset documents before evaluating")
+	answers := flag.Bool("answers", false, "call /answer and print answers for manual review")
 	waitTimeout := flag.Duration("wait-timeout", 5*time.Minute, "maximum wait for uploaded documents to be indexed")
 	flag.Parse()
 
-	if err := run(context.Background(), *apiURL, *datasetPath, *limit, *upload, *waitTimeout); err != nil {
+	if err := run(context.Background(), *apiURL, *datasetPath, *limit, *upload, *answers, *waitTimeout); err != nil {
 		fmt.Fprintln(os.Stderr, "retrieval evaluation:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, apiURL, datasetPath string, limit int, upload bool, waitTimeout time.Duration) error {
+func run(ctx context.Context, apiURL, datasetPath string, limit int, upload, evaluateAnswers bool, waitTimeout time.Duration) error {
 	if limit < 1 || limit > 20 {
 		return fmt.Errorf("K must be between 1 and 20")
 	}
@@ -71,34 +93,73 @@ func run(ctx context.Context, apiURL, datasetPath string, limit int, upload bool
 	if err != nil {
 		return err
 	}
+	if evaluateAnswers {
+		for i, item := range data.Questions {
+			if strings.TrimSpace(item.ExpectedAnswer) == "" {
+				return fmt.Errorf("question %d requires expected_answer when -answers is enabled", i+1)
+			}
+		}
+	}
 	apiURL = strings.TrimRight(apiURL, "/")
 	client := &http.Client{Timeout: 2 * time.Minute}
 	if upload {
-		for _, doc := range data.Documents {
+		for i, doc := range data.Documents {
+			fmt.Printf("Preparing %d/%d: %s\n", i+1, len(data.Documents), doc.Filename)
 			if err := uploadAndWait(ctx, client, apiURL, datasetPath, doc, waitTimeout); err != nil {
 				return fmt.Errorf("prepare %q: %w", doc.Filename, err)
 			}
+			fmt.Printf("Indexed %d/%d: %s\n", i+1, len(data.Documents), doc.Filename)
 		}
 	}
 
 	scores := make([]evaluation, 0, len(data.Questions))
-	for _, item := range data.Questions {
+	for i, item := range data.Questions {
+		fmt.Printf("Evaluating %d/%d: %s\n", i+1, len(data.Questions), item.Query)
 		results, err := search(ctx, client, apiURL, item.Query, limit)
 		if err != nil {
 			return fmt.Errorf("search for %q: %w", item.Query, err)
 		}
+		if evaluateAnswers {
+			generated, err := answer(ctx, client, apiURL, item.Query, limit)
+			if err != nil {
+				return fmt.Errorf("answer for %q: %w", item.Query, err)
+			}
+			fmt.Printf("   Expected answer: %s\n", item.ExpectedAnswer)
+			fmt.Printf("   Generated answer: %s\n", generated.Answer)
+			for _, citation := range generated.Citations {
+				fmt.Printf("   Citation: %s chunk %d\n", citation.Filename, citation.ChunkIndex)
+			}
+		}
 		mrr, recall := score(item.RelevantDocuments, results, limit)
-		scores = append(scores, evaluation{Query: item.Query, MRR: mrr, Recall: recall})
+		score := evaluation{Query: item.Query, MRR: mrr, Recall: recall}
+		if len(item.RelevantPassages) > 0 {
+			score.PassageMRR, score.PassageRecall = scorePassages(item.RelevantPassages, results, limit)
+			score.HasPassages = true
+		}
+		scores = append(scores, score)
 	}
 
-	var totalMRR, totalRecall float64
+	var totalMRR, totalRecall, totalPassageMRR, totalPassageRecall float64
+	passageQuestions := 0
 	for i, result := range scores {
 		totalMRR += result.MRR
 		totalRecall += result.Recall
 		fmt.Printf("%d. MRR@%d=%.3f Recall@%d=%.3f  %s\n", i+1, limit, result.MRR, limit, result.Recall, result.Query)
+		if result.HasPassages {
+			totalPassageMRR += result.PassageMRR
+			totalPassageRecall += result.PassageRecall
+			passageQuestions++
+			fmt.Printf("   Passage MRR@%d=%.3f Recall@%d=%.3f\n",
+				limit, result.PassageMRR, limit, result.PassageRecall)
+		}
 	}
 	fmt.Printf("Mean MRR@%d=%.3f Mean Recall@%d=%.3f (%d questions)\n",
 		limit, totalMRR/float64(len(scores)), limit, totalRecall/float64(len(scores)), len(scores))
+	if passageQuestions > 0 {
+		fmt.Printf("Mean Passage MRR@%d=%.3f Mean Passage Recall@%d=%.3f (%d questions)\n",
+			limit, totalPassageMRR/float64(passageQuestions), limit,
+			totalPassageRecall/float64(passageQuestions), passageQuestions)
+	}
 	return nil
 }
 
@@ -144,8 +205,28 @@ func loadDataset(path string) (dataset, error) {
 				return dataset{}, fmt.Errorf("question %d references unknown document %q", i+1, name)
 			}
 		}
+		for _, relevantPassage := range item.RelevantPassages {
+			if relevantPassage.Filename == "" || relevantPassage.ChunkIndex < 0 {
+				return dataset{}, fmt.Errorf("question %d has an invalid relevant passage", i+1)
+			}
+			if !documentNames[relevantPassage.Filename] {
+				return dataset{}, fmt.Errorf("question %d passage references unknown document %q", i+1, relevantPassage.Filename)
+			}
+			if !contains(item.RelevantDocuments, relevantPassage.Filename) {
+				return dataset{}, fmt.Errorf("question %d passage document %q must also be relevant", i+1, relevantPassage.Filename)
+			}
+		}
 	}
 	return data, nil
+}
+
+func contains(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }
 
 func search(ctx context.Context, client *http.Client, apiURL, query string, limit int) ([]searchResult, error) {
@@ -172,6 +253,32 @@ func search(ctx context.Context, client *http.Client, apiURL, query string, limi
 		return nil, fmt.Errorf("decode /search response: %w", err)
 	}
 	return result.Results, nil
+}
+
+func answer(ctx context.Context, client *http.Client, apiURL, query string, limit int) (answerResponse, error) {
+	body, err := json.Marshal(map[string]any{"query": query, "limit": limit})
+	if err != nil {
+		return answerResponse{}, fmt.Errorf("encode answer request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL+"/answer", bytes.NewReader(body))
+	if err != nil {
+		return answerResponse{}, fmt.Errorf("create answer request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return answerResponse{}, fmt.Errorf("call /answer: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return answerResponse{}, fmt.Errorf("/answer returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(message)))
+	}
+	var result answerResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
+		return answerResponse{}, fmt.Errorf("decode /answer response: %w", err)
+	}
+	return result, nil
 }
 
 func uploadAndWait(ctx context.Context, client *http.Client, apiURL, datasetPath string, doc document, timeout time.Duration) error {
@@ -221,6 +328,7 @@ func uploadAndWait(ctx context.Context, client *http.Client, apiURL, datasetPath
 		return fmt.Errorf("upload response omitted document_id")
 	}
 
+	fmt.Printf("Waiting for document %s to be indexed (timeout: %s)\n", uploaded.DocumentID, timeout)
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(time.Second)
@@ -285,6 +393,36 @@ func score(relevant []string, results []searchResult, limit int) (float64, float
 		}
 		if relevantSet[result.Filename] {
 			found[result.Filename] = true
+			if firstRelevantRank == 0 {
+				firstRelevantRank = i + 1
+			}
+		}
+	}
+	mrr := 0.0
+	if firstRelevantRank > 0 {
+		mrr = 1 / float64(firstRelevantRank)
+	}
+	return mrr, float64(len(found)) / float64(len(relevantSet))
+}
+
+func scorePassages(relevant []passage, results []searchResult, limit int) (float64, float64) {
+	if len(relevant) == 0 || limit < 1 {
+		return 0, 0
+	}
+	relevantSet := make(map[passage]bool, len(relevant))
+	for _, item := range relevant {
+		relevantSet[item] = true
+	}
+
+	found := make(map[passage]bool)
+	firstRelevantRank := 0
+	for i, result := range results {
+		if i >= limit {
+			break
+		}
+		item := passage{Filename: result.Filename, ChunkIndex: result.ChunkIndex}
+		if relevantSet[item] {
+			found[item] = true
 			if firstRelevantRank == 0 {
 				firstRelevantRank = i + 1
 			}

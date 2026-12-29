@@ -51,6 +51,7 @@ services:
     restart: unless-stopped
     environment:
       DOCLING_DEVICE: cpu
+      DOCLING_SERVE_MAX_SYNC_WAIT: ${DOCLING_SERVE_MAX_SYNC_WAIT:-480}
     ports:
       - "127.0.0.1:${DOCLING_PORT:-5001}:5001"
 

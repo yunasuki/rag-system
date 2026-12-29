@@ -20,6 +20,11 @@ type Document struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
+type IndexedDocument struct {
+	ID       string
+	Filename string
+}
+
 func OpenPostgres(ctx context.Context, connectionString string) (*sql.DB, error) {
 	db, err := sql.Open("pgx", connectionString)
 	if err != nil {
@@ -55,6 +60,31 @@ FROM documents WHERE id = $1`, id).Scan(
 		return Document{}, "", err
 	}
 	return doc, contentPath, nil
+}
+
+func ListIndexedDocuments(ctx context.Context, db *sql.DB) ([]IndexedDocument, error) {
+	rows, err := db.QueryContext(ctx, `
+SELECT id, filename
+FROM documents
+WHERE status = 'indexed'
+ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list indexed documents: %w", err)
+	}
+	defer rows.Close()
+
+	var documents []IndexedDocument
+	for rows.Next() {
+		var document IndexedDocument
+		if err := rows.Scan(&document.ID, &document.Filename); err != nil {
+			return nil, fmt.Errorf("scan indexed document: %w", err)
+		}
+		documents = append(documents, document)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate indexed documents: %w", err)
+	}
+	return documents, nil
 }
 
 func UpdateDocument(ctx context.Context, db *sql.DB, id, status, message string, chunkCount int) error {

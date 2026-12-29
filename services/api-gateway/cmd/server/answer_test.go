@@ -14,15 +14,23 @@ import (
 )
 
 type fakeSearcher struct {
-	results []search.Result
-	err     error
-	query   string
-	limit   int
+	results     []search.Result
+	err         error
+	query       string
+	limit       int
+	documentIDs []string
 }
 
 func (f *fakeSearcher) Search(_ context.Context, query string, limit int) ([]search.Result, error) {
 	f.query = query
 	f.limit = limit
+	return f.results, f.err
+}
+
+func (f *fakeSearcher) SearchInDocuments(_ context.Context, query string, limit int, documentIDs []string) ([]search.Result, error) {
+	f.query = query
+	f.limit = limit
+	f.documentIDs = documentIDs
 	return f.results, f.err
 }
 
@@ -101,5 +109,27 @@ func TestAnswerQuestionRejectsInvalidRequest(t *testing.T) {
 				t.Errorf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
 			}
 		})
+	}
+}
+
+func TestSearchPassagesInDocumentsDoesNotBroadenWhenExplicitDocumentIsMissing(t *testing.T) {
+	searchClient := &fakeSearcher{
+		results: []search.Result{{Filename: "banking-disclosure-statement-2026.pdf"}},
+	}
+	results, err := searchPassagesInDocuments(
+		context.Background(),
+		searchClient,
+		"Find the 2024 banking disclosure statement",
+		5,
+		[]search.Document{{ID: "doc-2026", Filename: "banking-disclosure-statement-2026.pdf"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 0 {
+		t.Errorf("results = %+v, want no results for unmatched explicit document request", results)
+	}
+	if searchClient.query != "" {
+		t.Errorf("search should not be called when explicit document has no match, got query %q", searchClient.query)
 	}
 }
