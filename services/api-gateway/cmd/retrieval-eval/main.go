@@ -1,19 +1,30 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"text/tabwriter"
 	"time"
+
+	"github.com/yunasuki/rag-system/packages/go/config"
+	"github.com/yunasuki/rag-system/packages/go/storage"
 )
 
 type dataset struct {
@@ -58,35 +69,299 @@ type answerResponse struct {
 }
 
 type evaluation struct {
-	Query         string
-	MRR           float64
-	Recall        float64
-	PassageMRR    float64
-	PassageRecall float64
-	HasPassages   bool
+	Query               string
+	MRR                 float64
+	Recall              float64
+	PassageMRR          float64
+	PassageRecall       float64
+	HasPassages         bool
+	AnswerCitationCount *int
+	AnswerAbstained     *bool
+	AnswerReview        *string
 }
 
 func main() {
 	apiURL := flag.String("api-url", "http://localhost:8080", "base URL of the RAG API")
 	datasetPath := flag.String("dataset", "tests/retrieval/dataset.json", "path to the retrieval dataset")
+	databaseURL := flag.String("database-url", "", "PostgreSQL connection URL (defaults to DATABASE_URL or local config)")
 	limit := flag.Int("k", 5, "number of ranked results to evaluate (1-20)")
 	upload := flag.Bool("upload", false, "upload the dataset documents before evaluating")
 	answers := flag.Bool("answers", false, "call /answer and print answers for manual review")
+	reviewAnswers := flag.Bool("review-answers", false, "prompt for a manual judgment after each answer (requires -answers)")
 	waitTimeout := flag.Duration("wait-timeout", 5*time.Minute, "maximum wait for uploaded documents to be indexed")
+	listRuns := flag.Bool("list-runs", false, "list recent saved evaluation runs")
+	showRunID := flag.Int64("show-run", 0, "show metadata and per-question results for a saved run")
+	runsLimit := flag.Int("runs-limit", 20, "maximum number of saved runs to list (1-100)")
 	flag.Parse()
 
-	if err := run(context.Background(), *apiURL, *datasetPath, *limit, *upload, *answers, *waitTimeout); err != nil {
+	if *listRuns && *showRunID != 0 {
+		log.Fatal("use either -list-runs or -show-run, not both")
+	}
+	if *showRunID < 0 {
+		log.Fatal("-show-run must be a positive run ID")
+	}
+	if *listRuns && (*runsLimit < 1 || *runsLimit > 100) {
+		log.Fatal("-runs-limit must be between 1 and 100")
+	}
+	if *reviewAnswers && !*answers {
+		log.Fatal("-review-answers requires -answers")
+	}
+	if *reviewAnswers && (*listRuns || *showRunID != 0) {
+		log.Fatal("-review-answers can only be used while running an evaluation")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if *databaseURL != "" {
+		cfg.PostgresURL = *databaseURL
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	db, err := storage.OpenPostgres(ctx, cfg.PostgresURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+	if err := storage.CheckSchema(ctx, db); err != nil {
+		log.Fatal(err)
+	}
+	if *listRuns {
+		if err := printRecentRuns(ctx, db, *runsLimit); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *showRunID > 0 {
+		if err := printRunDetails(ctx, db, *showRunID); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
+	recorder := postgresEvaluationRecorder{db: db}
+	metadata := storage.RetrievalEvaluationRun{
+		EmbeddingModel:   cfg.EmbeddingModel,
+		ChatModel:        cfg.ChatModel,
+		QdrantCollection: cfg.QdrantCollection,
+	}
+	var reviewer answerReviewer
+	if *reviewAnswers {
+		reviewer = terminalAnswerReviewer{reader: bufio.NewReader(os.Stdin), output: os.Stdout}
+	}
+	if err := runWithReviewer(ctx, *apiURL, *datasetPath, *limit, *upload, *answers, *waitTimeout, recorder, metadata, reviewer); err != nil {
 		fmt.Fprintln(os.Stderr, "retrieval evaluation:", err)
 		os.Exit(1)
 	}
 }
 
+func printRecentRuns(ctx context.Context, db *sql.DB, limit int) error {
+	runs, err := storage.ListRetrievalEvaluations(ctx, db, limit)
+	if err != nil {
+		return err
+	}
+	if len(runs) == 0 {
+		fmt.Println("No saved evaluation runs.")
+		return nil
+	}
+
+	writer := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(writer, "ID\tSTATUS\tSTARTED\tDATASET\tEMBEDDING MODEL\tCHAT MODEL\tDOC MRR\tDOC RECALL\tPASSAGE MRR\tPASSAGE RECALL\tCODE")
+	for _, run := range runs {
+		code := run.CodeRevision
+		if len(code) > 8 {
+			code = code[:8]
+		}
+		if run.CodeDirty {
+			code += "*"
+		}
+		fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			run.ID,
+			run.Status,
+			run.StartedAt.Format(time.RFC3339),
+			run.DatasetName,
+			run.EmbeddingModel,
+			run.ChatModel,
+			formatMetric(run.MeanDocumentMRR),
+			formatMetric(run.MeanDocumentRecall),
+			formatMetric(run.MeanPassageMRR),
+			formatMetric(run.MeanPassageRecall),
+			code,
+		)
+	}
+	return writer.Flush()
+}
+
+func printRunDetails(ctx context.Context, db *sql.DB, runID int64) error {
+	run, err := storage.GetRetrievalEvaluation(ctx, db, runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("evaluation run %d not found", runID)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Run: %d (%s)\n", run.ID, run.Status)
+	fmt.Printf("Started: %s\n", run.StartedAt.Format(time.RFC3339))
+	if run.CompletedAt.Valid {
+		fmt.Printf("Completed: %s\n", run.CompletedAt.Time.Format(time.RFC3339))
+	}
+	fmt.Printf("Dataset: %s (sha256 %s)\n", run.DatasetName, run.DatasetSHA256)
+	fmt.Printf("Code: %s (dirty=%t)\n", run.CodeRevision, run.CodeDirty)
+	fmt.Printf("Models: embedding=%s chat=%s\n", run.EmbeddingModel, run.ChatModel)
+	fmt.Printf("Retrieval: collection=%s k=%d uploaded=%t answers=%t\n",
+		run.QdrantCollection, run.ResultLimit, run.UploadedDocuments, run.EvaluatedAnswers)
+	fmt.Printf("Documents: %d Questions: %d\n", run.DocumentCount, run.QuestionCount)
+	fmt.Printf("Mean document MRR=%s Recall=%s\n",
+		formatMetric(run.MeanDocumentMRR), formatMetric(run.MeanDocumentRecall))
+	fmt.Printf("Mean passage MRR=%s Recall=%s (%d judged questions)\n",
+		formatMetric(run.MeanPassageMRR), formatMetric(run.MeanPassageRecall), run.PassageQuestionCount)
+
+	cases, err := storage.ListRetrievalEvaluationCases(ctx, db, runID)
+	if err != nil {
+		return err
+	}
+	if len(cases) == 0 {
+		fmt.Println("No question results recorded.")
+		return nil
+	}
+	writer := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(writer, "QUESTION\tQUERY SHA256\tDOC MRR\tDOC RECALL\tPASSAGE MRR\tPASSAGE RECALL\tCITATIONS\tABSTAINED\tANSWER REVIEW")
+	for _, result := range cases {
+		citationCount := "-"
+		if result.AnswerCitationCount.Valid {
+			citationCount = fmt.Sprintf("%d", result.AnswerCitationCount.Int64)
+		}
+		abstained := "-"
+		if result.AnswerAbstained.Valid {
+			abstained = fmt.Sprintf("%t", result.AnswerAbstained.Bool)
+		}
+		answerReview := "-"
+		if result.AnswerReview.Valid {
+			answerReview = result.AnswerReview.String
+		}
+		queryHash := result.QuestionSHA256
+		if len(queryHash) > 12 {
+			queryHash = queryHash[:12]
+		}
+		fmt.Fprintf(writer, "%d\t%s\t%.3f\t%.3f\t%s\t%s\t%s\t%s\t%s\n",
+			result.QuestionNumber,
+			queryHash,
+			result.DocumentMRR,
+			result.DocumentRecall,
+			formatMetric(result.PassageMRR),
+			formatMetric(result.PassageRecall),
+			citationCount,
+			abstained,
+			answerReview,
+		)
+	}
+	return writer.Flush()
+}
+
+func formatMetric(value sql.NullFloat64) string {
+	if !value.Valid {
+		return "-"
+	}
+	return fmt.Sprintf("%.3f", value.Float64)
+}
+
 func run(ctx context.Context, apiURL, datasetPath string, limit int, upload, evaluateAnswers bool, waitTimeout time.Duration) error {
+	return runWithRecorder(ctx, apiURL, datasetPath, limit, upload, evaluateAnswers, waitTimeout, nil, storage.RetrievalEvaluationRun{})
+}
+
+type evaluationRecorder interface {
+	Start(context.Context, storage.RetrievalEvaluationRun) (int64, error)
+	RecordCase(context.Context, int64, storage.RetrievalEvaluationCase) error
+	Complete(context.Context, int64, storage.RetrievalEvaluationSummary) error
+	Fail(context.Context, int64) error
+}
+
+type postgresEvaluationRecorder struct {
+	db *sql.DB
+}
+
+func (r postgresEvaluationRecorder) Start(ctx context.Context, run storage.RetrievalEvaluationRun) (int64, error) {
+	return storage.StartRetrievalEvaluation(ctx, r.db, run)
+}
+
+func (r postgresEvaluationRecorder) RecordCase(ctx context.Context, runID int64, result storage.RetrievalEvaluationCase) error {
+	return storage.RecordRetrievalEvaluationCase(ctx, r.db, runID, result)
+}
+
+func (r postgresEvaluationRecorder) Complete(ctx context.Context, runID int64, summary storage.RetrievalEvaluationSummary) error {
+	return storage.CompleteRetrievalEvaluation(ctx, r.db, runID, summary)
+}
+
+func (r postgresEvaluationRecorder) Fail(ctx context.Context, runID int64) error {
+	return storage.FailRetrievalEvaluation(ctx, r.db, runID)
+}
+
+func runWithRecorder(ctx context.Context, apiURL, datasetPath string, limit int, upload, evaluateAnswers bool, waitTimeout time.Duration, recorder evaluationRecorder, metadata storage.RetrievalEvaluationRun) error {
+	return runWithReviewer(ctx, apiURL, datasetPath, limit, upload, evaluateAnswers, waitTimeout, recorder, metadata, nil)
+}
+
+type answerReviewer interface {
+	Review() (string, error)
+}
+
+type terminalAnswerReviewer struct {
+	reader *bufio.Reader
+	output io.Writer
+}
+
+func (r terminalAnswerReviewer) Review() (string, error) {
+	fmt.Fprintln(r.output, "Review the answer against the expected answer and cited passages:")
+	fmt.Fprintln(r.output, "  c = correct and supported")
+	fmt.Fprintln(r.output, "  p = partially supported or incomplete")
+	fmt.Fprintln(r.output, "  u = unsupported or incorrect")
+	fmt.Fprintln(r.output, "  x = citation issue")
+	fmt.Fprintln(r.output, "  a = appropriate abstention")
+	fmt.Fprintln(r.output, "  n = inappropriate abstention")
+	fmt.Fprintln(r.output, "  s = skip")
+	for {
+		fmt.Fprint(r.output, "Judgment [c/p/u/x/a/n/s]: ")
+		choice, err := r.reader.ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", fmt.Errorf("read answer review judgment: %w", err)
+		}
+		if err == io.EOF && choice == "" {
+			return "", fmt.Errorf("answer review input ended before a judgment was entered")
+		}
+		switch strings.ToLower(strings.TrimSpace(choice)) {
+		case "c":
+			return "correct", nil
+		case "p":
+			return "partially_supported", nil
+		case "u":
+			return "unsupported", nil
+		case "x":
+			return "citation_issue", nil
+		case "a":
+			return "appropriate_abstention", nil
+		case "n":
+			return "inappropriate_abstention", nil
+		case "s":
+			return "skipped", nil
+		default:
+			fmt.Fprintln(r.output, "Invalid choice; enter c, p, u, x, a, n, or s.")
+		}
+	}
+}
+
+func runWithReviewer(ctx context.Context, apiURL, datasetPath string, limit int, upload, evaluateAnswers bool, waitTimeout time.Duration, recorder evaluationRecorder, metadata storage.RetrievalEvaluationRun, reviewer answerReviewer) (runErr error) {
 	if limit < 1 || limit > 20 {
 		return fmt.Errorf("K must be between 1 and 20")
 	}
 	if waitTimeout <= 0 {
 		return fmt.Errorf("wait timeout must be greater than zero")
+	}
+	if reviewer != nil && !evaluateAnswers {
+		return fmt.Errorf("manual answer review requires answer evaluation")
+	}
+	if reviewer != nil && recorder == nil {
+		return fmt.Errorf("manual answer review requires result persistence")
 	}
 
 	data, err := loadDataset(datasetPath)
@@ -99,6 +374,40 @@ func run(ctx context.Context, apiURL, datasetPath string, limit int, upload, eva
 				return fmt.Errorf("question %d requires expected_answer when -answers is enabled", i+1)
 			}
 		}
+	}
+	var runID int64
+	if recorder != nil {
+		datasetSHA256, err := fileSHA256(datasetPath)
+		if err != nil {
+			return fmt.Errorf("hash evaluation dataset: %w", err)
+		}
+		revision, dirty, err := repositoryRevision(ctx)
+		if err != nil {
+			return fmt.Errorf("read code revision: %w", err)
+		}
+		metadata.DatasetName = filepath.Base(datasetPath)
+		metadata.DatasetSHA256 = datasetSHA256
+		metadata.CodeRevision = revision
+		metadata.CodeDirty = dirty
+		metadata.ResultLimit = limit
+		metadata.UploadedDocuments = upload
+		metadata.EvaluatedAnswers = evaluateAnswers
+		metadata.DocumentCount = len(data.Documents)
+		metadata.QuestionCount = len(data.Questions)
+		runID, err = recorder.Start(ctx, metadata)
+		if err != nil {
+			return fmt.Errorf("persist evaluation run: %w", err)
+		}
+		defer func() {
+			if runErr == nil {
+				return
+			}
+			failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := recorder.Fail(failCtx, runID); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("mark evaluation run %d failed: %w", runID, err))
+			}
+		}()
 	}
 	apiURL = strings.TrimRight(apiURL, "/")
 	client := &http.Client{Timeout: 2 * time.Minute}
@@ -119,24 +428,63 @@ func run(ctx context.Context, apiURL, datasetPath string, limit int, upload, eva
 		if err != nil {
 			return fmt.Errorf("search for %q: %w", item.Query, err)
 		}
+		var answerCitationCount *int
+		var answerAbstained *bool
+		var answerReview *string
 		if evaluateAnswers {
 			generated, err := answer(ctx, client, apiURL, item.Query, limit)
 			if err != nil {
 				return fmt.Errorf("answer for %q: %w", item.Query, err)
 			}
+			citationCount := len(generated.Citations)
+			abstained := citationCount == 0
+			answerCitationCount = &citationCount
+			answerAbstained = &abstained
 			fmt.Printf("   Expected answer: %s\n", item.ExpectedAnswer)
 			fmt.Printf("   Generated answer: %s\n", generated.Answer)
 			for _, citation := range generated.Citations {
 				fmt.Printf("   Citation: %s chunk %d\n", citation.Filename, citation.ChunkIndex)
 			}
+			if reviewer != nil {
+				label, err := reviewer.Review()
+				if err != nil {
+					return fmt.Errorf("review answer for question %d: %w", i+1, err)
+				}
+				answerReview = &label
+			}
 		}
 		mrr, recall := score(item.RelevantDocuments, results, limit)
-		score := evaluation{Query: item.Query, MRR: mrr, Recall: recall}
+		score := evaluation{
+			Query:               item.Query,
+			MRR:                 mrr,
+			Recall:              recall,
+			AnswerCitationCount: answerCitationCount,
+			AnswerAbstained:     answerAbstained,
+			AnswerReview:        answerReview,
+		}
 		if len(item.RelevantPassages) > 0 {
 			score.PassageMRR, score.PassageRecall = scorePassages(item.RelevantPassages, results, limit)
 			score.HasPassages = true
 		}
 		scores = append(scores, score)
+		if recorder != nil {
+			record := storage.RetrievalEvaluationCase{
+				QuestionNumber:      i + 1,
+				QuestionSHA256:      stringSHA256(item.Query),
+				DocumentMRR:         score.MRR,
+				DocumentRecall:      score.Recall,
+				AnswerCitationCount: score.AnswerCitationCount,
+				AnswerAbstained:     score.AnswerAbstained,
+				AnswerReview:        score.AnswerReview,
+			}
+			if score.HasPassages {
+				record.PassageMRR = &score.PassageMRR
+				record.PassageRecall = &score.PassageRecall
+			}
+			if err := recorder.RecordCase(ctx, runID, record); err != nil {
+				return fmt.Errorf("persist evaluation question %d: %w", i+1, err)
+			}
+		}
 	}
 
 	var totalMRR, totalRecall, totalPassageMRR, totalPassageRecall float64
@@ -160,7 +508,62 @@ func run(ctx context.Context, apiURL, datasetPath string, limit int, upload, eva
 			limit, totalPassageMRR/float64(passageQuestions), limit,
 			totalPassageRecall/float64(passageQuestions), passageQuestions)
 	}
+	if recorder != nil {
+		summary := storage.RetrievalEvaluationSummary{
+			MeanDocumentMRR:      totalMRR / float64(len(scores)),
+			MeanDocumentRecall:   totalRecall / float64(len(scores)),
+			PassageQuestionCount: passageQuestions,
+		}
+		if passageQuestions > 0 {
+			meanPassageMRR := totalPassageMRR / float64(passageQuestions)
+			meanPassageRecall := totalPassageRecall / float64(passageQuestions)
+			summary.MeanPassageMRR = &meanPassageMRR
+			summary.MeanPassageRecall = &meanPassageRecall
+		}
+		if err := recorder.Complete(ctx, runID, summary); err != nil {
+			return fmt.Errorf("complete persisted evaluation run %d: %w", runID, err)
+		}
+		fmt.Printf("Saved evaluation run %d to PostgreSQL\n", runID)
+	}
 	return nil
+}
+
+func fileSHA256(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Size() > 1<<20 {
+		return "", fmt.Errorf("dataset exceeds the 1 MiB supported size")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%x", sum), nil
+}
+
+func stringSHA256(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return fmt.Sprintf("%x", sum)
+}
+
+func repositoryRevision(ctx context.Context) (string, bool, error) {
+	root, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", false, err
+	}
+	repository := strings.TrimSpace(string(root))
+	revision, err := exec.CommandContext(ctx, "git", "-C", repository, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return "", false, err
+	}
+	status, err := exec.CommandContext(ctx, "git", "-C", repository, "status", "--porcelain", "--untracked-files=all").Output()
+	if err != nil {
+		return "", false, err
+	}
+	return strings.TrimSpace(string(revision)), len(status) > 0, nil
 }
 
 func loadDataset(path string) (dataset, error) {

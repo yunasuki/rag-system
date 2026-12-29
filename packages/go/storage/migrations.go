@@ -71,7 +71,13 @@ func newMigrationProvider(db *sql.DB) (*goose.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize PostgreSQL migration lock: %w", err)
 	}
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations, goose.WithSessionLocker(locker))
+	provider, err := goose.NewProvider(
+		goose.DialectPostgres,
+		db,
+		migrations,
+		goose.WithSessionLocker(locker),
+		goose.WithTableName("public.goose_db_version"),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("initialize Goose migration provider: %w", err)
 	}

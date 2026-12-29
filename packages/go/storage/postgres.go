@@ -39,7 +39,7 @@ func OpenPostgres(ctx context.Context, connectionString string) (*sql.DB, error)
 
 func (d *Document) Insert(ctx context.Context, db *sql.DB, contentPath string) error {
 	_, err := db.ExecContext(ctx, `
-INSERT INTO documents (id, filename, media_type, content_path, status)
+INSERT INTO rag.documents (id, filename, media_type, content_path, status)
 VALUES ($1, $2, $3, $4, 'queued')`,
 		d.ID, d.Filename, d.MediaType, contentPath)
 	if err != nil {
@@ -53,7 +53,7 @@ func GetDocument(ctx context.Context, db *sql.DB, id string) (Document, string, 
 	var contentPath string
 	err := db.QueryRowContext(ctx, `
 SELECT id, filename, media_type, status, error, chunk_count, created_at, updated_at, content_path
-FROM documents WHERE id = $1`, id).Scan(
+FROM rag.documents WHERE id = $1`, id).Scan(
 		&doc.ID, &doc.Filename, &doc.MediaType, &doc.Status, &doc.Error,
 		&doc.ChunkCount, &doc.CreatedAt, &doc.UpdatedAt, &contentPath)
 	if err != nil {
@@ -65,7 +65,7 @@ FROM documents WHERE id = $1`, id).Scan(
 func ListIndexedDocuments(ctx context.Context, db *sql.DB) ([]IndexedDocument, error) {
 	rows, err := db.QueryContext(ctx, `
 SELECT id, filename
-FROM documents
+FROM rag.documents
 WHERE status = 'indexed'
 ORDER BY created_at DESC`)
 	if err != nil {
@@ -89,7 +89,7 @@ ORDER BY created_at DESC`)
 
 func UpdateDocument(ctx context.Context, db *sql.DB, id, status, message string, chunkCount int) error {
 	_, err := db.ExecContext(ctx, `
-UPDATE documents
+UPDATE rag.documents
 SET status = $2, error = $3, chunk_count = $4, updated_at = now()
 WHERE id = $1`, id, status, message, chunkCount)
 	if err != nil {

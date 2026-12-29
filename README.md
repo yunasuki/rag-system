@@ -21,7 +21,8 @@ logic.
 The local proof of concept uses:
 
 - **PostgreSQL** as the source of truth for document metadata and ingestion
-  status.
+  status, with runtime data in the `rag` schema and benchmark history in
+  `evaluation` (`public` is reserved for the Goose migration ledger).
 - **RabbitMQ** to queue ingestion work and handle retries.
 - **Docling** to convert PDFs and text documents, with OCR enabled for scanned
   PDFs.
@@ -162,20 +163,28 @@ The shared `tests/retrieval/` benchmark contains small Markdown fixtures and
 question-to-document judgments. It has been used as an automated smoke test for
 end-to-end indexing and search.
 
-A separate local PDF test set has also been used against the March 2026 banking
-The local 13-question set in `data/tests/dataset.json` records expected answers
-and relevant chunk IDs as well as relevant documents. Two consecutive runs on
-the current indexed PDFs returned document-level MRR@5 and Recall@5 of 1.000.
-Passage MRR@5 varied from 0.637 to 0.644 and passage Recall@5 from 0.962 to
-1.000, so the passage results are not yet repeatable enough to treat as a
-stable baseline.
+A separate local PDF test set has also been used for retrieval and answer
+evaluation. The 13-question set in `data/tests/dataset.json` records expected
+answers and relevant chunk IDs as well as relevant documents. Three
+database-recorded runs against the same indexed six-document corpus returned
+document MRR@5 and Recall@5 of 1.000. Passage MRR@5 varied from 0.669 to 0.682
+and passage Recall@5 from 0.962 to 1.000. This is a functional POC smoke check,
+not a comparison of models or configurations.
 
 The evaluator's `-answers` mode prints generated answers and citations beside
-the expected answers for manual review; it does not compute an answer-quality
-score. In the latest review, one document-location question abstained despite
-the document title appearing in retrieved passages. The ratio and financial
-amount spot checks matched their expected answers. This is initial evidence,
-not answer-quality validation.
+the expected answers for manual review; it does not compute an automated
+answer-quality score. Add `-review-answers` to label each answer interactively
+and store the selected category without storing answer text. In the third run,
+one reviewer labeled all 13 answers correct and supported. Earlier spot checks
+found one document-location abstention and matching ratio and financial-amount
+answers; one question abstained in the first run but returned citations in the
+second. These are limited manual observations, not broad answer-quality
+validation.
+
+The local PDF procedure and aggregate historical results are tracked in
+[Local PDF benchmark](docs/evaluation/local-pdf-benchmark.md). New evaluation
+runs are recorded in the local PostgreSQL database; the PDFs, dataset, and
+detailed answer output remain local under the Git-ignored `data/` directory.
 
 These results establish that indexing and retrieval are working for the tested
 documents, but they are not yet a broad or reproducible retrieval-quality

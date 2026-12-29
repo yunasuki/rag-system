@@ -21,7 +21,8 @@ generation before committing to a full microservices deployment.
 - **Database schema changes:** Use Goose with numbered SQL migrations in the
   shared storage package. Run migrations explicitly before launching services;
   API and worker startup validate the schema and fail fast rather than applying
-  DDL.
+  DDL. Keep document data in the `rag` schema and evaluation history in
+  `evaluation`; reserve `public` for the Goose migration ledger.
 - **Vector/search retrieval:** Qdrant for vector retrieval and initial hybrid
   (dense + BM25) search. Resolve explicit document type and reporting-period
   clues against indexed metadata, then apply Qdrant document-ID filters rather
@@ -158,14 +159,21 @@ until that extension is approved.
 3. **Complete:** Add hybrid retrieval and a judgment set/evaluation command
    for representative documents and queries.
 4. **In progress:** Broaden retrieval evaluation beyond the initial smoke test.
-   The evaluator supports document- and passage-level metrics. Across two
-   consecutive runs of a local 13-question, six-document PDF set, document
-   MRR@5 and Recall@5 were 1.000; passage MRR@5 varied from 0.637 to 0.644
-   and Recall@5 from 0.962 to 1.000. Investigate repeatability and expand the
-   shareable benchmark before treating retrieval as validated.
+   The evaluator supports document- and passage-level metrics. Across three
+   runs of the local 13-question, six-document PDF set, document MRR@5 and
+   Recall@5 were 1.000; passage MRR@5 varied from 0.669 to 0.682 and Recall@5
+   from 0.962 to 1.000. One reviewer labeled all 13 answers in the latest run
+   correct and supported. Investigate repeatability and expand the shareable
+   benchmark before treating retrieval or answer quality as validated. The
+   local PDF procedure and aggregate historical results are tracked in
+   [the local PDF benchmark](../evaluation/local-pdf-benchmark.md); its PDF
+   corpus and judgment dataset remain Git-ignored local data. New runs are
+   recorded in local PostgreSQL with per-question retrieval metrics and
+   privacy-minimized answer outcomes.
 5. **In progress:** Prototype grounded answer generation with citations.
-   The evaluator can print generated answers alongside expected answers for
-   manual review, but does not score answer quality automatically. Add the
-   basic TypeScript UI after validating the API workflow.
+   The evaluator can print generated answers alongside expected answers and
+   store per-answer manual review labels, but does not score answer quality
+   automatically. Add the basic TypeScript UI after validating the API
+   workflow.
 6. Review whether additional service boundaries or Elasticsearch are
    justified by measured requirements.

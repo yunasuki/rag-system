@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,7 +14,50 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yunasuki/rag-system/packages/go/storage"
 )
+
+type fakeEvaluationRecorder struct {
+	run       storage.RetrievalEvaluationRun
+	cases     []storage.RetrievalEvaluationCase
+	summary   storage.RetrievalEvaluationSummary
+	started   bool
+	completed bool
+	failed    bool
+}
+
+type fakeAnswerReviewer struct {
+	label string
+	calls int
+}
+
+func (r *fakeAnswerReviewer) Review() (string, error) {
+	r.calls++
+	return r.label, nil
+}
+
+func (r *fakeEvaluationRecorder) Start(_ context.Context, run storage.RetrievalEvaluationRun) (int64, error) {
+	r.run = run
+	r.started = true
+	return 42, nil
+}
+
+func (r *fakeEvaluationRecorder) RecordCase(_ context.Context, _ int64, result storage.RetrievalEvaluationCase) error {
+	r.cases = append(r.cases, result)
+	return nil
+}
+
+func (r *fakeEvaluationRecorder) Complete(_ context.Context, _ int64, summary storage.RetrievalEvaluationSummary) error {
+	r.summary = summary
+	r.completed = true
+	return nil
+}
+
+func (r *fakeEvaluationRecorder) Fail(_ context.Context, _ int64) error {
+	r.failed = true
+	return nil
+}
 
 func TestScoreUsesFirstRelevantRankAndUniqueDocuments(t *testing.T) {
 	results := []searchResult{
@@ -110,6 +155,122 @@ func TestRunRequiresExpectedAnswersWhenAnswerReviewIsEnabled(t *testing.T) {
 	err := run(context.Background(), "http://localhost", path, 5, false, true, time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "expected_answer") {
 		t.Errorf("run error = %v, want expected_answer validation error", err)
+	}
+}
+
+func TestRunWithRecorderPersistsRetrievalAndAnswerSummary(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search":
+			_, _ = fmt.Fprint(w, `{"results":[{"filename":"guide.md","chunk_index":3}]}`)
+		case "/answer":
+			_, _ = fmt.Fprint(w, `{"answer":"The guide says this.","citations":[{"filename":"guide.md","chunk_index":3}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+
+	path := filepath.Join(t.TempDir(), "dataset.json")
+	data := `{"documents":[{"filename":"guide.md","path":"guide.md"}],"questions":[{"query":"What does the guide say?","relevant_documents":["guide.md"],"expected_answer":"The guide answer.","relevant_passages":[{"filename":"guide.md","chunk_index":3}]}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &fakeEvaluationRecorder{}
+	reviewer := &fakeAnswerReviewer{label: "correct"}
+	err := runWithReviewer(
+		context.Background(),
+		api.URL,
+		path,
+		5,
+		false,
+		true,
+		time.Minute,
+		recorder,
+		storage.RetrievalEvaluationRun{EmbeddingModel: "embed-model", ChatModel: "chat-model"},
+		reviewer,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recorder.started || !recorder.completed || recorder.failed {
+		t.Fatalf("run lifecycle: started=%t completed=%t failed=%t", recorder.started, recorder.completed, recorder.failed)
+	}
+	if recorder.run.DatasetName != "dataset.json" || len(recorder.run.DatasetSHA256) != 64 ||
+		recorder.run.ResultLimit != 5 || recorder.run.QuestionCount != 1 || !recorder.run.EvaluatedAnswers {
+		t.Errorf("run metadata = %+v", recorder.run)
+	}
+	if len(recorder.cases) != 1 {
+		t.Fatalf("recorded cases = %d, want 1", len(recorder.cases))
+	}
+	result := recorder.cases[0]
+	if result.QuestionNumber != 1 || len(result.QuestionSHA256) != 64 ||
+		result.DocumentMRR != 1 || result.DocumentRecall != 1 ||
+		result.PassageMRR == nil || *result.PassageMRR != 1 ||
+		result.AnswerCitationCount == nil || *result.AnswerCitationCount != 1 ||
+		result.AnswerAbstained == nil || *result.AnswerAbstained ||
+		result.AnswerReview == nil || *result.AnswerReview != "correct" {
+		t.Errorf("recorded case = %+v", result)
+	}
+	if reviewer.calls != 1 {
+		t.Errorf("review prompts = %d, want 1", reviewer.calls)
+	}
+	if recorder.summary.MeanDocumentMRR != 1 || recorder.summary.MeanDocumentRecall != 1 ||
+		recorder.summary.MeanPassageMRR == nil || *recorder.summary.MeanPassageMRR != 1 ||
+		recorder.summary.PassageQuestionCount != 1 {
+		t.Errorf("recorded summary = %+v", recorder.summary)
+	}
+}
+
+func TestTerminalAnswerReviewerRetriesInvalidLabel(t *testing.T) {
+	var output bytes.Buffer
+	reviewer := terminalAnswerReviewer{
+		reader: bufio.NewReader(strings.NewReader("invalid\np\n")),
+		output: &output,
+	}
+	label, err := reviewer.Review()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if label != "partially_supported" {
+		t.Errorf("review label = %q, want partially_supported", label)
+	}
+	if !strings.Contains(output.String(), "Invalid choice") {
+		t.Errorf("review prompt did not explain invalid choice: %q", output.String())
+	}
+}
+
+func TestRunWithRecorderMarksFailedRuns(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusBadGateway)
+	}))
+	defer api.Close()
+
+	path := filepath.Join(t.TempDir(), "dataset.json")
+	data := `{"documents":[{"filename":"guide.md","path":"guide.md"}],"questions":[{"query":"What?","relevant_documents":["guide.md"]}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &fakeEvaluationRecorder{}
+	err := runWithRecorder(
+		context.Background(),
+		api.URL,
+		path,
+		5,
+		false,
+		false,
+		time.Minute,
+		recorder,
+		storage.RetrievalEvaluationRun{},
+	)
+	if err == nil {
+		t.Fatal("expected search error")
+	}
+	if !recorder.started || !recorder.failed || recorder.completed {
+		t.Fatalf("run lifecycle: started=%t completed=%t failed=%t", recorder.started, recorder.completed, recorder.failed)
 	}
 }
 
